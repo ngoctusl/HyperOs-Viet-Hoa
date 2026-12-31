@@ -160,7 +160,9 @@ object DirectThemeInjector {
             cmds.add("am force-stop com.android.thememanager 2>/dev/null || true")
             cmds.add("if [ -f '$TM_DATA/meta/theme/$THEME_ID.mrm' ]; then echo INJECT_OK; else echo INJECT_DENIED; fi")
 
-            val shellRes = LocalAdbManager.runShell(context, cmds.joinToString("; "))
+            val scriptFile = File(stageDir, "inject_theme.sh")
+            scriptFile.writeText("#!/system/bin/sh\n" + cmds.joinToString("\n") + "\n", StandardCharsets.UTF_8)
+            val shellRes = LocalAdbManager.runShell(context, "sh '${scriptFile.absolutePath}' 2>&1")
             val out = shellRes.getOrNull() ?: shellRes.exceptionOrNull()?.message ?: "NO_OUTPUT"
             val ok = out.contains("INJECT_OK")
 

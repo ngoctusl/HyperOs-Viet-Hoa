@@ -205,7 +205,15 @@ object LocalAdbManager {
                         var sawSentinel = false
                         try {
                             val outStream = stream.openOutputStream()
-                            val payload = "($command); echo $SENTINEL\nexit\n"
+                            val execCmd = if (command.length > 140) {
+                                val scriptDir = context.externalCacheDir ?: context.cacheDir
+                                val scriptFile = File(scriptDir, "dnt_adb_cmd.sh")
+                                scriptFile.writeText("#!/system/bin/sh\n$command\n", StandardCharsets.UTF_8)
+                                "sh '${scriptFile.absolutePath}'"
+                            } else {
+                                command
+                            }
+                            val payload = "stty -echo 2>/dev/null; $execCmd; echo $SENTINEL\nexit\n"
                             outStream.write(payload.toByteArray(StandardCharsets.UTF_8))
                             outStream.flush()
 
