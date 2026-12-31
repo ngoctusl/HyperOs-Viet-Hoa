@@ -322,15 +322,17 @@ class MainActivity : AppCompatActivity() {
                     val injRes = DirectThemeInjector.buildAndInjectOneTap(this@MainActivity, selectedThemeMode())
                     injRes.onSuccess { info ->
                         appendLog("Nạp Theme gốc: ok=${info.injectedToThemeManager}, ${info.totalStrings} chuỗi | ${info.diagnosticLog}")
-                        if (info.injectedToThemeManager) {
+                        if (info.needsFreeThemeDownload) {
+                            showNeedFreeThemeDialog(info.totalStrings)
+                        } else if (info.injectedToThemeManager) {
+                            val tName = info.targetThemeTitle.ifEmpty { "Theme đã tải" }
                             binding.tvMtzBuildResult.text =
-                                "✅ Đã nạp thẳng \'HyperOS 4 Việt Hoá - DNT\' (${info.totalStrings} chuỗi) vào Chủ đề!\n" +
-                                    "• Lưu dự phòng: ${info.mtzPath}\n" +
-                                    "• Bấm 'Mở Chủ đề (Themes)' → chọn 'HyperOS 4 Việt Hoá - DNT' → Apply."
-                            toast("Đã nạp thẳng Theme Việt hoá vào Chủ đề!")
+                                "✅ Đã nạp thẳng ${info.totalStrings} chuỗi Việt hoá gốc vào '$tName'!\n" +
+                                    "• Bấm 'Mở Chủ đề (Themes)' → My account → Themes → chọn '$tName' → Apply."
+                            toast("Đã nạp thẳng vào '$tName'! Mở Chủ đề bấm Apply là xong!")
                         } else {
                             binding.tvMtzBuildResult.text =
-                                "⚠️ Chưa ghi trực tiếp được vào .data/ (${info.diagnosticLog}).\n" +
+                                "⚠️ Chưa nạp được (${info.diagnosticLog}).\n" +
                                     "• Đã lưu file .mtz (${info.totalStrings} chuỗi) tại: ${info.mtzPath}"
                             toast("Đã tạo file .mtz tại ${info.mtzPath}")
                         }
@@ -375,6 +377,23 @@ class MainActivity : AppCompatActivity() {
                 toast("Lỗi: ${err.message}")
             }
         }
+    }
+
+    private fun showNeedFreeThemeDialog(totalStrings: Int) {
+        AlertDialog.Builder(this)
+            .setTitle("Cần tải 1 theme miễn phí làm nền (1 lần)")
+            .setMessage(
+                "App đã quét xong $totalStrings chuỗi Tiếng Việt gốc từ máy bạn.\n\n" +
+                    "Vì HyperOS 4 chỉ hiện các theme đã tải từ Kho Chủ đề, bạn chỉ cần:\n" +
+                    "1. Bấm nút bên dưới để mở Chủ đề (Themes).\n" +
+                    "2. Chọn 1 theme MIỄN PHÍ bất kỳ → bấm Download (chưa cần Apply).\n" +
+                    "3. Quay lại app này bấm lại nút 'Việt Hoá Gốc 1 Chạm' — app sẽ tự nạp thẳng $totalStrings chuỗi Tiếng Việt vào đúng theme đó cho bạn bấm Apply!"
+            )
+            .setPositiveButton("Mở Chủ đề tải 1 theme miễn phí") { _, _ ->
+                openXiaomiThemeStore()
+            }
+            .setNegativeButton("Đóng", null)
+            .show()
     }
 
     private fun openXiaomiThemeStore() {
@@ -445,19 +464,22 @@ class MainActivity : AppCompatActivity() {
                 val injRes = DirectThemeInjector.buildAndInjectOneTap(this@MainActivity, selectedThemeMode())
                 injRes.onSuccess { info ->
                     appendLog("Nạp Theme gốc: ok=${info.injectedToThemeManager}, ${info.totalStrings} chuỗi | ${info.diagnosticLog}")
-                    if (info.injectedToThemeManager) {
+                    if (info.needsFreeThemeDownload) {
+                        showNeedFreeThemeDialog(info.totalStrings)
+                    } else if (info.injectedToThemeManager) {
+                        val tName = info.targetThemeTitle.ifEmpty { "Theme đã tải" }
                         binding.tvThemeSummaryStatus.text =
-                            "✅ Đã nạp thẳng Theme 'HyperOS 4 Việt Hoá - DNT' (${info.totalStrings} chuỗi) vào Chủ đề!"
+                            "✅ Đã biến '$tName' thành gói Việt hoá gốc (${info.totalStrings} chuỗi)!"
                         binding.tvMtzBuildResult.text =
-                            "✅ Nạp trực tiếp thành công (${info.totalStrings} chuỗi)!\nMở Chủ đề → Cá nhân → Themes → chọn 'HyperOS 4 Việt Hoá - DNT' → Apply."
-                        toast("Xong! Đã nạp thẳng 'HyperOS 4 Việt Hoá - DNT' vào app Chủ đề — bấm Apply là xong!")
+                            "✅ Nạp trực tiếp thành công vào '$tName' (${info.totalStrings} chuỗi)!\nVào Chủ đề → My account → Themes → chọn '$tName' → Apply."
+                        toast("Xong! Chọn '$tName' trong Chủ đề rồi bấm Apply là thành Tiếng Việt gốc!")
                         openXiaomiThemeStore()
                     } else {
                         binding.tvThemeSummaryStatus.text =
                             "Đã tạo ${info.mtzPath} (${info.totalStrings} chuỗi). Chi tiết: ${info.diagnosticLog}"
                         binding.tvMtzBuildResult.text =
-                            "⚠️ HyperOS 4 chặn ghi trực tiếp .data/ (${info.diagnosticLog}). File .mtz đã lưu tại ${info.mtzPath}."
-                        toast("HyperOS 4 chặn ghi trực tiếp .data/ — xem Nhật ký để xử lý!")
+                            "⚠️ Chưa nạp được (${info.diagnosticLog}). File .mtz đã lưu tại ${info.mtzPath}."
+                        toast("Xem Nhật ký thao tác để kiểm tra chi tiết!")
                     }
                 }.onFailure { err ->
                     appendLog("Lỗi nạp Theme: ${err.message}")

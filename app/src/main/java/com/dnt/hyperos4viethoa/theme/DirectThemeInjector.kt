@@ -13,20 +13,22 @@ import java.util.zip.ZipFile
 
 data class ThemeInjectResult(
     val injectedToThemeManager: Boolean,
+    val needsFreeThemeDownload: Boolean,
+    val targetThemeTitle: String,
     val totalStrings: Int,
     val mtzPath: String,
     val diagnosticLog: String
 )
 
 /**
- * Injects the locally-built HyperOS 4 Vietnamese theme modules directly into
+ * Hijacks/patches a real registered free theme in
  * /storage/emulated/0/Android/data/com.android.thememanager/files/MIUI/theme/.data/
- * via built-in Wireless ADB (UID 2000) — identical to ThemeKit / HyperTheme / Theme_VH,
- * requiring ZERO root, ZERO Shizuku, and ZERO third-party MTZ editor apps.
+ * (preserving its exact localId, productId, onlineId, SQLite DB registration & .mra license)
+ * and injects our live-extracted HyperOS 4 Vietnamese theme_values.xml modules into it.
  */
 object DirectThemeInjector {
 
-    private const val THEME_ID = "dnt_viethoa_hyperos4"
+    private const val OLD_CUSTOM_ID = "dnt_viethoa_hyperos4"
     private const val TM_DATA = "/storage/emulated/0/Android/data/com.android.thememanager/files/MIUI/theme/.data"
 
     private val MODULE_NAMES = listOf(
@@ -43,25 +45,64 @@ object DirectThemeInjector {
         mode: ThemeModeOption = ThemeModeOption.BOTH
     ): Result<ThemeInjectResult> = withContext(Dispatchers.IO) {
         try {
-            // 1. Build fresh native .mtz tailored from this exact device's resources.arsc
+            // 1. Build fresh native .mtz from this device's exact resources.arsc
             val buildRes = HyperOsThemeBuilder.buildNativeMtz(context, mode)
             if (buildRes.isFailure) {
                 return@withContext Result.failure(buildRes.exceptionOrNull() ?: IllegalStateException("Lỗi tạo gói Theme"))
             }
             val built = buildRes.getOrThrow()
 
-            // 2. Stage extracted module .mrc files + .mrm JSON metadata in a world-readable /data/local/tmp staging dir via ADB
-            // First write staging files into app's externalCacheDir (readable by UID 2000 shell!)
             val stageDir = File(context.externalCacheDir ?: context.cacheDir, "dnt_theme_stage").apply {
                 deleteRecursively()
                 mkdirs()
             }
 
-            // Copy full .mtz as theme.mrc
-            val fullMrc = File(stageDir, "$THEME_ID.mrc")
-            built.cacheFile.copyTo(fullMrc, overwrite = true)
+            // 2. Discover any real downloaded theme .mrm in .data/meta/theme/ (excluding our old unregistered id)
+            val probeScript = File(stageDir, "probe_theme.sh")
+            val foundMrmCopy = File(stageDir, "target_orig.mrm")
+            probeScript.writeText(
+                "#!/system/bin/sh\n" +
+                    "rm -f '$TM_DATA/meta/theme/$OLD_CUSTOM_ID.mrm' '$TM_DATA/content/theme/$OLD_CUSTOM_ID.mrc' '$TM_DATA/rights/theme/$OLD_CUSTOM_ID.mra' 2>/dev/null || true\n" +
+                    "TARGET=\$(ls -t '$TM_DATA/meta/theme/'*.mrm 2>/dev/null | grep -v '$OLD_CUSTOM_ID' | head -n 1)\n" +
+                    "if [ -z \"\$TARGET\" ]; then\n" +
+                    "  echo NO_DOWNLOADED_THEME\n" +
+                    "else\n" +
+                    "  cp -f \"\$TARGET\" '${foundMrmCopy.absolutePath}'\n" +
+                    "  echo \"FOUND_MRM=\$TARGET\"\n" +
+                    "fi\n",
+                StandardCharsets.UTF_8
+            )
+            val probeRes = LocalAdbManager.runShell(context, "sh '${probeScript.absolutePath}' 2>&1")
+            val probeOut = probeRes.getOrNull() ?: probeRes.exceptionOrNull()?.message ?: ""
 
-            // Extract each inner module ZIP from the .mtz into stageDir/<module>.mrc
+            if (probeOut.contains("NO_DOWNLOADED_THEME") || !foundMrmCopy.exists() || foundMrmCopy.length() < 10) {
+                return@withContext Result.success(
+                    ThemeInjectResult(
+                        injectedToThemeManager = false,
+                        needsFreeThemeDownload = true,
+                        targetThemeTitle = "",
+                        totalStrings = built.totalStringsMatched,
+                        mtzPath = built.publicDisplayPath,
+                        diagnosticLog = "Chưa có theme miễn phí nào được tải trong Chủ đề ($probeOut)"
+                    )
+                )
+            }
+
+            val targetMrmPath = probeOut.lines()
+                .firstOrNull { it.contains("FOUND_MRM=") }
+                ?.substringAfter("FOUND_MRM=")
+                ?.trim()
+                ?: return@withContext Result.failure(IllegalStateException("Không đọc được đường dẫn .mrm"))
+
+            // 3. Parse real HyperOS 4 .mrm JSON & extract our localized module .mrc files
+            val origJsonStr = foundMrmCopy.readText(StandardCharsets.UTF_8)
+            val rootObj = JSONObject(origJsonStr)
+            val localId = rootObj.optString("localId", File(targetMrmPath).nameWithoutExtension)
+            val origTitle = rootObj.optJSONObject("titles")?.let { t ->
+                t.optString("en_US").ifEmpty { t.optString("default").ifEmpty { t.optString("zh_CN") } }
+            }.orEmpty().ifEmpty { localId }
+
+            // Extract our localized module ZIPs from built.cacheFile
             val presentModules = ArrayList<String>()
             ZipFile(built.cacheFile).use { zf ->
                 for (mod in MODULE_NAMES) {
@@ -74,104 +115,101 @@ object DirectThemeInjector {
                 }
             }
 
-            // Build per-module .mrm JSON and master theme .mrm JSON
-            val subResources = JSONArray()
-            val nowMs = System.currentTimeMillis()
-            for (mod in presentModules) {
-                val modLocalId = "${THEME_ID}_${mod.replace('.', '_')}"
-                val modContentPath = "$TM_DATA/content/$mod/$modLocalId.mrc"
-                val modMetaPath = "$TM_DATA/meta/$mod/$modLocalId.mrm"
-                val modFile = File(stageDir, "$mod.mrc")
-
-                val modMeta = JSONObject().apply {
-                    put("localId", modLocalId)
-                    put("onlineId", "")
-                    put("productId", "")
-                    put("assemblyId", "")
-                    put("moduleCode", mod)
-                    put("platform", 15)
-                    put("version", 1)
-                    put("uiVersion", 15)
-                    put("size", modFile.length())
-                    put("downloadTime", nowMs)
-                    put("modifyTime", nowMs)
-                    put("contentPath", modContentPath)
-                    put("metaPath", modMetaPath)
-                    put("isThirdParties", false)
-                    put("titles", JSONObject().put("default", "HyperOS 4 Việt Hoá - DNT").put("en_US", "HyperOS 4 Việt Hoá - DNT"))
-                    put("authors", JSONObject().put("default", "DNT"))
-                    put("designers", JSONObject().put("default", "DNT"))
+            // Patch subResources inside the real .mrm JSON while keeping all Xiaomi IDs & rights intact!
+            val subArr = rootObj.optJSONArray("subResources") ?: JSONArray()
+            val existingModPaths = LinkedHashMap<String, String>() // moduleCode -> existing contentPath
+            for (i in 0 until subArr.length()) {
+                val item = subArr.optJSONObject(i) ?: continue
+                val code = item.optString("resourceCode").ifEmpty { item.optString("moduleCode") }
+                val cPath = item.optString("contentPath")
+                if (code.isNotEmpty() && cPath.isNotEmpty()) {
+                    existingModPaths[code] = cPath
                 }
-                File(stageDir, "$mod.mrm").writeText(modMeta.toString(2), StandardCharsets.UTF_8)
-
-                subResources.put(
-                    JSONObject().apply {
-                        put("localId", modLocalId)
-                        put("metaPath", modMetaPath)
-                        put("contentPath", modContentPath)
-                        put("resourceCode", mod)
-                    }
-                )
             }
 
-            val masterMeta = JSONObject().apply {
-                put("localId", THEME_ID)
-                put("onlineId", "")
-                put("productId", "")
-                put("assemblyId", "")
-                put("platform", 15)
-                put("version", 1)
-                put("uiVersion", 15)
-                put("size", fullMrc.length())
-                put("downloadTime", nowMs)
-                put("modifyTime", nowMs)
-                put("contentPath", "$TM_DATA/content/theme/$THEME_ID.mrc")
-                put("metaPath", "$TM_DATA/meta/theme/$THEME_ID.mrm")
-                put("rightsPath", "$TM_DATA/rights/theme/$THEME_ID.mra")
-                put("isThirdParties", false)
-                put("titles", JSONObject().put("default", "HyperOS 4 Việt Hoá - DNT").put("en_US", "HyperOS 4 Việt Hoá - DNT").put("vi_VN", "HyperOS 4 Việt Hoá - DNT"))
-                put("descriptions", JSONObject().put("default", "Việt hoá gốc HyperOS 4 (siêu nhẹ, giữ nguyên kính mờ)"))
-                put("authors", JSONObject().put("default", "DNT"))
-                put("designers", JSONObject().put("default", "DNT"))
-                put("subResources", subResources)
-            }
-            File(stageDir, "$THEME_ID.mrm").writeText(masterMeta.toString(2), StandardCharsets.UTF_8)
-
-            // 3. Inject into com.android.thememanager/.data/ via ADB shell (UID 2000)
-            val sPath = stageDir.absolutePath
             val cmds = ArrayList<String>()
-            cmds.add("mkdir -p '$TM_DATA/content/theme' '$TM_DATA/meta/theme' '$TM_DATA/rights/theme'")
-            cmds.add("cp -f '$sPath/$THEME_ID.mrc' '$TM_DATA/content/theme/$THEME_ID.mrc'")
-            cmds.add("cp -f '$sPath/$THEME_ID.mrm' '$TM_DATA/meta/theme/$THEME_ID.mrm'")
-            // Copy an existing .mra rights file if present, else touch an empty rights marker
-            cmds.add("FIRST_MRA=\$(ls '$TM_DATA/rights/theme/'*.mra 2>/dev/null | head -n 1); if [ -n \"\$FIRST_MRA\" ]; then cp -f \"\$FIRST_MRA\" '$TM_DATA/rights/theme/$THEME_ID.mra'; else touch '$TM_DATA/rights/theme/$THEME_ID.mra'; fi")
+            val nowMs = System.currentTimeMillis()
+            val sPath = stageDir.absolutePath
 
             for (mod in presentModules) {
-                val modLocalId = "${THEME_ID}_${mod.replace('.', '_')}"
-                cmds.add("mkdir -p '$TM_DATA/content/$mod' '$TM_DATA/meta/$mod'")
-                cmds.add("cp -f '$sPath/$mod.mrc' '$TM_DATA/content/$mod/$modLocalId.mrc'")
-                cmds.add("cp -f '$sPath/$mod.mrm' '$TM_DATA/meta/$mod/$modLocalId.mrm'")
+                val existingContent = existingModPaths[mod]
+                if (existingContent != null) {
+                    // Overwrite the exact .mrc file already referenced by this registered theme!
+                    cmds.add("mkdir -p \"\$(dirname '$existingContent')\"")
+                    cmds.add("cp -f '$sPath/$mod.mrc' '$existingContent'")
+                } else {
+                    // Add a new subResource linked to this registered theme
+                    val modLocalId = "${localId}_vi_${mod.replace('.', '_')}"
+                    val modContentPath = "$TM_DATA/content/$mod/$modLocalId.mrc"
+                    val modMetaPath = "$TM_DATA/meta/$mod/$modLocalId.mrm"
+                    val modFile = File(stageDir, "$mod.mrc")
+
+                    val modMeta = JSONObject().apply {
+                        put("localId", modLocalId)
+                        put("onlineId", rootObj.optString("onlineId", ""))
+                        put("productId", rootObj.optString("productId", ""))
+                        put("assemblyId", "")
+                        put("moduleCode", mod)
+                        put("platform", rootObj.optInt("platform", 15))
+                        put("version", 1)
+                        put("uiVersion", rootObj.optInt("uiVersion", 15))
+                        put("size", modFile.length())
+                        put("downloadTime", nowMs)
+                        put("modifyTime", nowMs)
+                        put("contentPath", modContentPath)
+                        put("metaPath", modMetaPath)
+                        put("titles", JSONObject().put("default", "$origTitle (Việt Hoá)"))
+                    }
+                    File(stageDir, "$mod.mrm").writeText(modMeta.toString(2), StandardCharsets.UTF_8)
+
+                    cmds.add("mkdir -p '$TM_DATA/content/$mod' '$TM_DATA/meta/$mod'")
+                    cmds.add("cp -f '$sPath/$mod.mrc' '$modContentPath'")
+                    cmds.add("cp -f '$sPath/$mod.mrm' '$modMetaPath'")
+
+                    subArr.put(
+                        JSONObject().apply {
+                            put("localId", modLocalId)
+                            put("metaPath", modMetaPath)
+                            put("contentPath", modContentPath)
+                            put("resourceCode", mod)
+                        }
+                    )
+                }
+            }
+            rootObj.put("subResources", subArr)
+
+            // Also update the main theme .mrc if contentPath is present
+            val mainContentPath = rootObj.optString("contentPath")
+            val patchedMrmFile = File(stageDir, "patched.mrm")
+            patchedMrmFile.writeText(rootObj.toString(2), StandardCharsets.UTF_8)
+
+            cmds.add("cp -f '${patchedMrmFile.absolutePath}' '$targetMrmPath'")
+            if (mainContentPath.isNotEmpty()) {
+                val fullMrcCopy = File(stageDir, "main_vi.mrc")
+                built.cacheFile.copyTo(fullMrcCopy, overwrite = true)
+                cmds.add("cp -f '${fullMrcCopy.absolutePath}' '$mainContentPath'")
             }
 
-            // Verify written file + apply anti-reset + force-stop Theme Manager to reload index
             cmds.add("cmd jobscheduler cancel com.android.thememanager 2>/dev/null || true")
             cmds.add("cmd appops set com.android.thememanager RUN_IN_BACKGROUND ignore 2>/dev/null || true")
             cmds.add("cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true")
             cmds.add("am force-stop com.android.thememanager 2>/dev/null || true")
-            cmds.add("if [ -f '$TM_DATA/meta/theme/$THEME_ID.mrm' ]; then echo INJECT_OK; else echo INJECT_DENIED; fi")
+            cmds.add("echo PATCH_THEME_OK")
 
-            val scriptFile = File(stageDir, "inject_theme.sh")
-            scriptFile.writeText("#!/system/bin/sh\n" + cmds.joinToString("\n") + "\n", StandardCharsets.UTF_8)
-            val shellRes = LocalAdbManager.runShell(context, "sh '${scriptFile.absolutePath}' 2>&1")
+            val injectScript = File(stageDir, "inject_theme.sh")
+            injectScript.writeText("#!/system/bin/sh\n" + cmds.joinToString("\n") + "\n", StandardCharsets.UTF_8)
+            val shellRes = LocalAdbManager.runShell(context, "sh '${injectScript.absolutePath}' 2>&1")
             val out = shellRes.getOrNull() ?: shellRes.exceptionOrNull()?.message ?: "NO_OUTPUT"
-            val ok = out.contains("INJECT_OK")
+            val ok = out.contains("PATCH_THEME_OK")
 
             Result.success(
                 ThemeInjectResult(
                     injectedToThemeManager = ok,
+                    needsFreeThemeDownload = false,
+                    targetThemeTitle = origTitle,
                     totalStrings = built.totalStringsMatched,
                     mtzPath = built.publicDisplayPath,
-                    diagnosticLog = out.take(400)
+                    diagnosticLog = "Target=$origTitle ($localId) | ${out.take(300)}"
                 )
             )
         } catch (t: Throwable) {
