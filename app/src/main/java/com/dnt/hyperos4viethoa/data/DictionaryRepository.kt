@@ -141,7 +141,7 @@ object DictionaryRepository {
      */
     fun translate(text: String, mode: Int): String? {
         val trimmed = text.trim()
-        if (trimmed.isEmpty() || trimmed.length > 80) return null
+        if (trimmed.isEmpty() || trimmed.length > 140) return null
 
         val hasCjk = containsCjk(trimmed)
         if (mode == 1 && !hasCjk) return null

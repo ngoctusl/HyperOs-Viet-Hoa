@@ -19,8 +19,8 @@ android {
         applicationId = "com.dnt.hyperos4viethoa"
         minSdk = 29
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.0.12"
+        versionCode = 15
+        versionName = "2.0.0"
     }
 
     signingConfigs {

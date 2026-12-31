@@ -210,24 +210,33 @@ object LocalAdbManager {
         return runShell(context, cmd)
     }
 
-    suspend fun enableAccessibilityAndWhitelist(context: Context): Result<String> {
-        val svc = "${BuildConfig.APPLICATION_ID}/com.dnt.hyperos4viethoa.translate.HyperOsTranslateAccessibilityService"
-        val cmd = "CUR=\$(settings get secure enabled_accessibility_services); " +
-            "if [ -z \"\$CUR\" ] || [ \"\$CUR\" = \"null\" ]; then " +
-            "settings put secure enabled_accessibility_services \"$svc\"; " +
-            "elif ! echo \"\$CUR\" | grep -q \"$svc\"; then " +
-            "settings put secure enabled_accessibility_services \"\$CUR:$svc\"; fi; " +
-            "settings put secure accessibility_enabled 1; " +
-            "dumpsys deviceidle whitelist +${BuildConfig.APPLICATION_ID} 2>/dev/null || true; " +
-            "echo ACCESSIBILITY_AUTO_OK"
+    suspend fun applyThemeAntiReset(context: Context): Result<String> {
+        val cmd = listOf(
+            "cmd jobscheduler cancel com.android.thememanager 2>/dev/null || true",
+            "cmd appops set com.android.thememanager RUN_IN_BACKGROUND ignore 2>/dev/null || true",
+            "cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true",
+            "dumpsys deviceidle whitelist +${BuildConfig.APPLICATION_ID} 2>/dev/null || true",
+            "echo THEME_ANTIRESET_OK"
+        ).joinToString(" && ")
+        return runShell(context, cmd)
+    }
+
+    suspend fun applyFcmNotificationFix(context: Context): Result<String> {
+        val cmd = listOf(
+            "dumpsys deviceidle whitelist +com.google.android.gms 2>/dev/null || true",
+            "cmd appops set com.google.android.gms RUN_IN_BACKGROUND allow 2>/dev/null || true",
+            "cmd appops set com.google.android.gms RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true",
+            "echo FCM_FIX_OK"
+        ).joinToString(" && ")
         return runShell(context, cmd)
     }
 
     suspend fun runFullAutoLocalization(context: Context): Result<String> {
         val r1 = applyVietnameseLocale(context)
         if (r1.isFailure) return r1
-        val r2 = enableAccessibilityAndWhitelist(context)
-        return Result.success(listOfNotNull(r1.getOrNull(), r2.getOrNull()).joinToString(" | "))
+        val r2 = applyThemeAntiReset(context)
+        val r3 = applyFcmNotificationFix(context)
+        return Result.success(listOfNotNull(r1.getOrNull(), r2.getOrNull(), r3.getOrNull()).joinToString(" | "))
     }
 
     suspend fun getDeviceHyperOsInfo(context: Context): Map<String, String> {

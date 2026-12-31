@@ -31,7 +31,7 @@
             </intent-filter>
         </activity>
 
-        <!-- FileProvider for self-updating APKs -->
+        <!-- FileProvider for self-updating APKs and sharing generated .mtz themes -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -50,32 +50,6 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Wireless debugging pairing notification for local device localization" />
-        </service>
-
-        <!-- Accessibility Service for Offline HyperOS 4 Live UI Overlay -->
-        <service
-            android:name=".translate.HyperOsTranslateAccessibilityService"
-            android:exported="false"
-            android:label="@string/accessibility_service_label"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
-        </service>
-
-        <!-- Quick Settings Tile to toggle translation overlay in 1 tap -->
-        <service
-            android:name=".translate.TranslateTileService"
-            android:exported="true"
-            android:icon="@drawable/ic_translate_tile"
-            android:label="@string/tile_label"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
         </service>
 
     </application>

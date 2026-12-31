@@ -10,16 +10,17 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.dnt.hyperos4viethoa.adb.AdbPairingService
@@ -30,7 +31,9 @@ import com.dnt.hyperos4viethoa.data.BloatwareCatalog
 import com.dnt.hyperos4viethoa.data.BloatwareItem
 import com.dnt.hyperos4viethoa.data.DictionaryRepository
 import com.dnt.hyperos4viethoa.databinding.ActivityMainBinding
-import com.dnt.hyperos4viethoa.translate.HyperOsTranslateAccessibilityService
+import com.dnt.hyperos4viethoa.theme.HyperOsThemeBuilder
+import com.dnt.hyperos4viethoa.theme.ThemeBuildResult
+import com.dnt.hyperos4viethoa.theme.ThemeModeOption
 import com.dnt.hyperos4viethoa.ui.BloatwareAdapter
 import com.dnt.hyperos4viethoa.ui.DictAdapter
 import com.dnt.hyperos4viethoa.updater.InAppUpdater
@@ -45,35 +48,44 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var dictAdapter: DictAdapter
     private lateinit var bloatAdapter: BloatwareAdapter
-    private val bloatItems: MutableList<BloatwareItem> = BloatwareCatalog.getCatalog().toMutableList()
+
+    private val bloatItems: MutableList<BloatwareItem> = BloatwareCatalog.defaultItems().toMutableList()
     private var pendingRelease: ReleaseInfo? = null
     private var downloadedApkFile: File? = null
-    private var autoRanOnce = false
+    private var lastBuiltMtz: ThemeBuildResult? = null
+    private var isVietnameseLocaleApplied: Boolean = false
+    private var pendingActionAfterNotifPerm: (() -> Unit)? = null
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        refreshChecklist()
+        refreshAutoPilotChecklist()
         if (granted) {
-            continueAfterNotifPermission()
+            toast("Đã cấp quyền Thông báo!")
+            val next = pendingActionAfterNotifPerm
+            pendingActionAfterNotifPerm = null
+            next?.invoke()
         } else {
-            showSimpleGuideDialog(
-                "Cần quyền Thông báo",
-                "Quyền này chỉ dùng để hiện ô nhập mã ghép nối 6 số ngay trên màn hình.\n\nBạn có thể bấm 'Nhập tay' nếu không muốn bật thông báo.",
-                "Nhập tay 6 số"
-            ) { showManualPairingDialog() }
+            pendingActionAfterNotifPerm = null
+            toast("Bạn có thể bật Thông báo hoặc nhập mã 6 số trực tiếp trong app.")
         }
     }
 
-    private val adbListener: (AdbStatus) -> Unit = { status ->
+    private val pickMtzLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            injectExistingMtz(uri)
+        }
+    }
+
+    private val adbStatusListener: (AdbStatus) -> Unit = { status ->
         runOnUiThread {
-            updateAdbUi(status)
-            refreshChecklist()
-            if (status == AdbStatus.READY) {
-                refreshDeviceAndPackages()
-                if (!autoRanOnce) {
-                    autoRanOnce = true
-                    runFullAutoSetupSilently()
+            if (!isFinishing && !isDestroyed) {
+                updateAdbUi(status)
+                refreshAutoPilotChecklist()
+                if (status == AdbStatus.READY) {
+                    refreshDeviceAndPackages()
                 }
             }
         }
@@ -81,6 +93,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                File(filesDir, "last_crash.txt").writeText(
+                    "${throwable.javaClass.name}: ${throwable.message}\n" +
+                        throwable.stackTraceToString().take(3000)
+                )
+            } catch (_: Throwable) {
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -88,145 +113,123 @@ class MainActivity : AppCompatActivity() {
 
         setupBottomNav()
         setupOverviewTab()
-        setupOverlayTab()
+        setupThemeTab()
         setupDictionaryTab()
         setupDebloatTab()
         setupUpdaterUi()
 
-        LocalAdbManager.addStatusListener(adbListener)
+        LocalAdbManager.addStatusListener(adbStatusListener)
+        requestNotificationPermissionIfNeeded(silent = true)
+
         checkForUpdates(autoDownload = AppPrefs.isAutoDownloadUpdateEnabled(this), silentIfUpToDate = true)
-
-        // Auto-request notification permission on first launch (Android 13+)
-        if (!hasNotifPermission() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-
-        // Install crash recorder so any Android 17 error is logged cleanly
-        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            try {
-                AppPrefs.saveLastCrash(
-                    applicationContext,
-                    "${throwable.javaClass.name}: ${throwable.message}\n" +
-                        throwable.stackTrace.take(6).joinToString("\n") { "  at $it" }
-                )
-            } catch (_: Throwable) {
-            }
-            prevHandler?.uncaughtException(thread, throwable)
-        }
-
-        AppPrefs.getAndClearLastCrash(this)?.let { crashLog ->
-            appendLog("Nhật ký lỗi lần trước:\n$crashLog")
-        }
-
-        // Only auto-connect ADB silently if the device was already paired before (avoids Android 17 startup crash)
-        if (intent?.getBooleanExtra("open_manual_pairing", false) == true) {
-            showManualPairingDialog()
-        }
-
-        if (AppPrefs.hasPairedAdb(this)) {
-            lifecycleScope.launch {
-                val res = LocalAdbManager.autoConnect(this@MainActivity, 4500L)
-                res.onFailure { err ->
-                    appendLog("Tự kết nối ADB: ${err.message}")
-                }
-                refreshChecklist()
-            }
-        }
     }
 
     override fun onResume() {
         super.onResume()
-        updateAccessibilityUi()
         updateAdbUi(LocalAdbManager.getStatus())
-        refreshChecklist()
-        if (LocalAdbManager.isConnected()) {
-            refreshDeviceAndPackages()
+        refreshDeviceSummaryBase()
+        refreshAutoPilotChecklist()
+        if (AppPrefs.hasPairedAdb(this) && !LocalAdbManager.isConnected()) {
+            lifecycleScope.launch {
+                val res = LocalAdbManager.autoConnect(this@MainActivity, 3000L)
+                if (res.isSuccess) {
+                    refreshDeviceAndPackages()
+                    refreshAutoPilotChecklist()
+                }
+            }
         }
     }
 
     override fun onDestroy() {
-        LocalAdbManager.removeStatusListener(adbListener)
+        LocalAdbManager.removeStatusListener(adbStatusListener)
         super.onDestroy()
     }
 
-    private fun hasNotifPermission(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    private fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun requestNotificationPermissionIfNeeded(silent: Boolean, onGranted: (() -> Unit)? = null) {
+        if (hasNotificationPermission()) {
+            onGranted?.invoke()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pendingActionAfterNotifPerm = onGranted
+            if (!silent) {
+                toast("Đang xin quyền Thông báo để hỗ trợ ghép nối 6 số...")
+            }
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            true
+            onGranted?.invoke()
         }
     }
 
-    private fun isVietnameseLocaleActive(): Boolean {
-        val tag = Locale.getDefault().toLanguageTag().lowercase(Locale.ROOT)
-        return tag.startsWith("vi")
-    }
-
-    private fun refreshChecklist() {
-        val notifOk = hasNotifPermission()
+    private fun refreshAutoPilotChecklist() {
+        val notifOk = hasNotificationPermission()
         val adbOk = LocalAdbManager.isConnected()
-        val viOk = isVietnameseLocaleActive()
-        val accOk = HyperOsTranslateAccessibilityService.isRunning()
-        val batOk = LocalAdbManager.isBatteryIgnored(this)
+        val localeTag = Locale.getDefault().toLanguageTag()
+        val localeOk = isVietnameseLocaleApplied || localeTag.startsWith("vi", ignoreCase = true)
+        val mtzOk = lastBuiltMtz != null
 
-        fun icon(done: Boolean) = if (done) "✅" else "⏳"
-        binding.tvChecklistStatus.text = buildString {
-            append("${icon(notifOk)} 1. Quyền Thông báo (nhập mã ghép nối 6 số)\n")
-            append("${icon(adbOk)} 2. Kết nối ADB nội bộ (chỉ ghép nối 1 lần duy nhất)\n")
-            append("${icon(viOk)} 3. Ép Tiếng Việt (vi-VN) cho toàn bộ ứng dụng\n")
-            append("${icon(accOk)} 4. Lớp phủ dịch Cài đặt HyperOS 4 (Offline)\n")
-            append("${icon(batOk)} 5. Chống HyperOS tự tắt nền")
-        }
+        val lines = listOf(
+            "${if (notifOk) "✅" else "⏳"} 1. Quyền Thông báo (hỗ trợ ghép nối 6 số)",
+            "${if (adbOk) "✅" else "⏳"} 2. Kết nối ADB nội bộ (ghép nối 1 lần, không cần Shizuku)",
+            "${if (localeOk) "✅" else "⏳"} 3. Ngôn ngữ gốc vi-VN (100% app ngoài Tiếng Việt)",
+            "${if (mtzOk) "✅" else "⏳"} 4. Gói Theme Việt hoá gốc (.mtz) + Chống Reset chủ đề"
+        )
+        binding.tvChecklistStatus.text = lines.joinToString("\n")
 
         binding.btnAutoPilot.text = when {
             !notifOk -> "Tự động bước 1: Cấp quyền Thông báo"
             !adbOk -> "Tự động bước 2: Ghép nối Gỡ lỗi không dây (1 lần)"
-            !viOk || !accOk || !batOk -> "Tự động hoàn tất mọi bước còn lại (1 chạm)"
-            else -> "Đã Việt Hoá xong! Bấm để chạy kiểm tra lại"
+            !localeOk -> "Tự động bước 3: Ép Tiếng Việt gốc + Fix FCM"
+            !mtzOk -> "Tự động bước 4: Quét ROM & Tạo Theme gốc (.mtz)"
+            else -> "✅ Sẵn sàng • Mở Theme Store áp dụng ngay"
         }
     }
 
     private fun setupBottomNav() {
         binding.bottomNav.setOnItemSelectedListener { item ->
             binding.tabOverview.visibility = if (item.itemId == R.id.nav_overview) View.VISIBLE else View.GONE
-            binding.tabOverlay.visibility = if (item.itemId == R.id.nav_overlay) View.VISIBLE else View.GONE
+            binding.tabTheme.visibility = if (item.itemId == R.id.nav_theme) View.VISIBLE else View.GONE
             binding.tabDictionary.visibility = if (item.itemId == R.id.nav_dictionary) View.VISIBLE else View.GONE
             binding.tabDebloat.visibility = if (item.itemId == R.id.nav_debloat) View.VISIBLE else View.GONE
             true
         }
-        binding.bottomNav.selectedItemId = R.id.nav_overview
     }
 
     private fun setupOverviewTab() {
-        binding.tvDeviceSummary.text =
-            "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\nNgôn ngữ hiện tại: ${Locale.getDefault().toLanguageTag()}"
-
-        binding.btnAutoPilot.setOnClickListener {
-            runSmartNextStep()
-        }
+        binding.btnAutoPilot.setOnClickListener { runAutoPilot() }
 
         binding.btnShizukuAction.setOnClickListener {
-            beginWirelessPairingFlow()
+            if (LocalAdbManager.isConnected()) {
+                toast("ADB nội bộ đã kết nối sẵn sàng!")
+            } else {
+                startWirelessPairingFlow()
+            }
         }
 
-        binding.btnShizukuAction.setOnLongClickListener {
-            showManualPairingDialog()
-            true
+        binding.btnOpenDevOptions.setOnClickListener {
+            openWirelessDebuggingSettingsSmart()
         }
 
         binding.btnApplyViLocale.setOnClickListener {
             lifecycleScope.launch {
-                appendLog("Đang ép system_locales = vi-VN qua ADB nội bộ...")
-                val res = LocalAdbManager.applyVietnameseLocale(this@MainActivity)
+                val res = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
                 res.onSuccess { out ->
-                    appendLog("Thành công: $out")
-                    toast("Đã ép Tiếng Việt (vi-VN)! Mở lại ứng dụng hoặc khởi động lại máy.")
+                    isVietnameseLocaleApplied = true
+                    appendLog("Việt hoá gốc + FCM: $out")
+                    toast("Đã ép vi-VN + Chống Reset chủ đề + Fix FCM!")
                     refreshDeviceAndPackages()
-                    refreshChecklist()
+                    refreshAutoPilotChecklist()
                 }.onFailure { err ->
-                    appendLog("Lỗi: ${err.message}")
-                    beginWirelessPairingFlow()
+                    appendLog("Lỗi ADB: ${err.message}")
+                    toast(err.message ?: "Chưa kết nối ADB nội bộ")
                 }
             }
         }
@@ -235,293 +238,328 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 val res = LocalAdbManager.restoreLocale(this@MainActivity, "en-US")
                 res.onSuccess { out ->
+                    isVietnameseLocaleApplied = false
                     appendLog("Khôi phục en-US: $out")
-                    toast("Đã chuyển lại tiếng Anh (en-US).")
+                    toast("Đã khôi phục ngôn ngữ gốc en-US!")
                     refreshDeviceAndPackages()
-                    refreshChecklist()
+                    refreshAutoPilotChecklist()
                 }.onFailure { err ->
+                    appendLog("Lỗi khôi phục: ${err.message}")
                     toast(err.message ?: "Chưa kết nối ADB nội bộ")
                 }
             }
         }
 
-        binding.btnOpenAccessibility.setOnClickListener {
+        binding.btnGoToThemeTab.setOnClickListener {
+            binding.bottomNav.selectedItemId = R.id.nav_theme
+        }
+    }
+
+    private fun setupThemeTab() {
+        binding.btnBuildNativeMtz.setOnClickListener {
+            buildNativeThemePackage()
+        }
+
+        binding.btnInjectExistingMtz.setOnClickListener {
             try {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-            } catch (_: Exception) {
-                toast("Vào Cài đặt > Cài đặt bổ sung > Trợ năng > Ứng dụng đã tải xuống.")
+                pickMtzLauncher.launch(arrayOf("*/*"))
+            } catch (_: Throwable) {
+                toast("Không mở được trình chọn file.")
             }
         }
 
-        binding.btnOpenDevOptions.setOnClickListener {
-            smartOpenDevOptionsOrAboutPhone()
+        binding.btnOpenThemeStore.setOnClickListener {
+            openXiaomiThemeStore()
         }
 
-        binding.btnOpenAppInfo.setOnClickListener {
-            openAppSettingsForBattery()
-        }
-
-        binding.btnOpenNotifSettings.setOnClickListener {
-            openNotificationSettings()
-        }
-    }
-
-    /**
-     * Automatically executes the next incomplete step, or shows a super clear
-     * short guide only for Android/HyperOS steps that strictly require user action.
-     */
-    private fun runSmartNextStep() {
-        if (!hasNotifPermission() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        if (LocalAdbManager.isConnected()) {
-            runFullAutoSetupSilently(showDoneToast = true)
-            return
-        }
-        lifecycleScope.launch {
-            appendLog("Đang thử tự động kết nối lại ADB nội bộ...")
-            val auto = LocalAdbManager.autoConnect(this@MainActivity, 4500L)
-            if (auto.isSuccess) {
-                runFullAutoSetupSilently(showDoneToast = true)
-            } else {
-                continueAfterNotifPermission()
+        binding.btnShareMtz.setOnClickListener {
+            val built = lastBuiltMtz
+            if (built == null || !built.cacheFile.exists()) {
+                toast("Hãy bấm 'Quét ROM máy & Tạo Theme Việt Hoá (.mtz)' trước.")
+                return@setOnClickListener
             }
+            openOrShareMtz(built.cacheFile)
         }
-    }
 
-    private fun runFullAutoSetupSilently(showDoneToast: Boolean = false) {
-        lifecycleScope.launch {
-            appendLog("Đang tự động cấu hình: ép vi-VN + bật Trợ năng + miễn tối ưu pin...")
-            val res = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
-            res.onSuccess { out ->
-                appendLog("Tự động hoàn tất: $out")
-                AppPrefs.setOverlayEnabled(this@MainActivity, true)
-                HyperOsTranslateAccessibilityService.refreshNow()
-                updateAccessibilityUi()
-                refreshDeviceAndPackages()
-                refreshChecklist()
-                if (showDoneToast) {
-                    toast("Hoàn tất tự động! Đã ép Tiếng Việt (vi-VN), bật Lớp phủ dịch & chống tắt nền.")
+        binding.btnAntiResetTheme.setOnClickListener {
+            lifecycleScope.launch {
+                val res = LocalAdbManager.applyThemeAntiReset(this@MainActivity)
+                res.onSuccess { out ->
+                    appendLog("Chống Reset chủ đề: $out")
+                    toast("Đã hủy lịch tự hoàn nguyên chủ đề! Hãy khóa đa nhiệm app Chủ đề (Themes) nữa cho chắc chắn 100%.")
+                }.onFailure { err ->
+                    toast(err.message ?: "Cần ghép nối ADB nội bộ trước.")
                 }
+            }
+        }
+
+        binding.btnFixFcmNotifications.setOnClickListener {
+            lifecycleScope.launch {
+                val res = LocalAdbManager.applyFcmNotificationFix(this@MainActivity)
+                res.onSuccess { out ->
+                    appendLog("Fix FCM: $out")
+                    toast("Đã bảo vệ Google Play Services khỏi ngủ đông trên HyperOS 4!")
+                }.onFailure { err ->
+                    toast(err.message ?: "Cần ghép nối ADB nội bộ trước.")
+                }
+            }
+        }
+    }
+
+    private fun selectedThemeMode(): ThemeModeOption = when {
+        binding.rbThemeDark.isChecked -> ThemeModeOption.DARK_ONLY
+        binding.rbThemeLight.isChecked -> ThemeModeOption.LIGHT_ONLY
+        else -> ThemeModeOption.BOTH
+    }
+
+    private fun buildNativeThemePackage() {
+        binding.btnBuildNativeMtz.isEnabled = false
+        binding.tvMtzBuildResult.text = "Đang quét resources.arsc trên ROM HyperOS 4 của máy bạn..."
+        lifecycleScope.launch {
+            val res = HyperOsThemeBuilder.buildNativeMtz(this@MainActivity, selectedThemeMode())
+            binding.btnBuildNativeMtz.isEnabled = true
+            res.onSuccess { info ->
+                lastBuiltMtz = info
+                val breakdown = info.moduleStats.entries.joinToString("\n") { (pkg, cnt) ->
+                    "  • $pkg: $cnt chuỗi gốc"
+                }
+                val summary = "✅ Đã tạo Theme Việt hoá gốc thành công (${info.sizeKb} KB)\n" +
+                    "• Tổng chuỗi khớp chính xác từ ROM máy: ${info.totalStringsMatched}\n" +
+                    "• Đã lưu tại: ${info.publicDisplayPath}\n" +
+                    breakdown
+                binding.tvMtzBuildResult.text = summary
+                binding.tvThemeSummaryStatus.text =
+                    "Đã tạo sẵn gói ${info.publicDisplayPath} (${info.totalStringsMatched} chuỗi, ${info.sizeKb} KB)."
+                appendLog("Tạo MTZ gốc: ${info.totalStringsMatched} chuỗi (${info.sizeKb} KB) -> ${info.publicDisplayPath}")
+                refreshAutoPilotChecklist()
+                toast("Đã tạo gói Theme Việt hoá gốc (${info.sizeKb} KB)!")
             }.onFailure { err ->
-                appendLog("Lỗi tự động: ${err.message}")
-                if (showDoneToast) toast(err.message ?: "Chưa thực hiện được tự động.")
+                binding.tvMtzBuildResult.text = "Lỗi tạo gói .mtz: ${err.message}"
+                appendLog("Lỗi tạo MTZ: ${err.message}")
+                toast("Lỗi tạo gói Theme: ${err.message}")
             }
         }
     }
 
-    private fun continueAfterNotifPermission() {
-        val devOn = LocalAdbManager.isDeveloperOptionsEnabled(this)
-        if (!devOn) {
-            showSimpleGuideDialog(
-                "Bước bắt buộc (1 lần duy nhất): Bật Tuỳ chọn nhà phát triển",
-                "Android không cho ứng dụng tự bật mục này.\n\n" +
-                    "• Bấm nút bên dưới để mở thẳng 'Giới thiệu điện thoại'.\n" +
-                    "• Chạm liên tiếp 7 lần vào dòng 'Phiên bản OS' (OS version) cho tới khi thấy thông báo đã là nhà phát triển.\n" +
-                    "• Quay lại app này và bấm nút Tự động thêm 1 lần nữa.",
-                "Mở Giới thiệu điện thoại"
-            ) {
-                try {
-                    startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
-                } catch (_: Exception) {
-                    startActivity(Intent(Settings.ACTION_SETTINGS))
+    private fun injectExistingMtz(uri: Uri) {
+        binding.tvMtzBuildResult.text = "Đang chèn Tiếng Việt HyperOS 4 vào file .mtz đã chọn..."
+        lifecycleScope.launch {
+            val res = HyperOsThemeBuilder.injectIntoExistingMtz(this@MainActivity, uri, selectedThemeMode())
+            res.onSuccess { info ->
+                lastBuiltMtz = info
+                binding.tvMtzBuildResult.text =
+                    "✅ Đã Việt hoá file .mtz thành công (${info.sizeKb} KB, ${info.totalStringsMatched} chuỗi)\n" +
+                        "• Lưu tại: ${info.publicDisplayPath}"
+                appendLog("Inject MTZ: ${info.publicDisplayPath}")
+                toast("Đã Việt hoá xong file .mtz! Lưu tại ${info.publicDisplayPath}")
+            }.onFailure { err ->
+                binding.tvMtzBuildResult.text = "Lỗi Việt hoá .mtz: ${err.message}"
+                toast("Lỗi: ${err.message}")
+            }
+        }
+    }
+
+    private fun openXiaomiThemeStore() {
+        val pkgs = listOf("com.android.thememanager", "com.xiaomi.thememanager")
+        for (p in pkgs) {
+            val intent = packageManager.getLaunchIntentForPackage(p)
+            if (intent != null) {
+                startActivity(intent)
+                return
+            }
+        }
+        toast("Không tìm thấy ứng dụng Chủ đề (Themes) trên máy.")
+    }
+
+    private fun openOrShareMtz(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/octet-stream")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(Intent.createChooser(intent, "Mở gói Theme Việt hoá (.mtz)"))
+        } catch (t: Throwable) {
+            toast("File đã lưu sẵn trong thư mục Download/HyperOS4-VietHoa/")
+        }
+    }
+
+    private fun runAutoPilot() {
+        if (!hasNotificationPermission()) {
+            requestNotificationPermissionIfNeeded(silent = false) { runAutoPilot() }
+            return
+        }
+        lifecycleScope.launch {
+            if (!LocalAdbManager.isConnected()) {
+                if (AppPrefs.hasPairedAdb(this@MainActivity)) {
+                    binding.btnAutoPilot.isEnabled = false
+                    binding.btnAutoPilot.text = "Đang tự kết nối ADB nội bộ..."
+                    val connRes = LocalAdbManager.autoConnect(this@MainActivity, 4000L)
+                    binding.btnAutoPilot.isEnabled = true
+                    if (connRes.isFailure) {
+                        refreshAutoPilotChecklist()
+                        startWirelessPairingFlow()
+                        return@launch
+                    }
+                } else {
+                    startWirelessPairingFlow()
+                    return@launch
                 }
             }
+
+            if (!isVietnameseLocaleApplied) {
+                binding.btnAutoPilot.isEnabled = false
+                binding.btnAutoPilot.text = "Đang ép Tiếng Việt gốc & Fix FCM..."
+                val res = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
+                binding.btnAutoPilot.isEnabled = true
+                res.onSuccess { out ->
+                    isVietnameseLocaleApplied = true
+                    appendLog("Tự động gốc: $out")
+                    refreshDeviceAndPackages()
+                    refreshAutoPilotChecklist()
+                }.onFailure { err ->
+                    toast(err.message ?: "Lỗi kết nối ADB nội bộ")
+                    refreshAutoPilotChecklist()
+                    return@launch
+                }
+            }
+
+            if (lastBuiltMtz == null) {
+                binding.bottomNav.selectedItemId = R.id.nav_theme
+                buildNativeThemePackage()
+                return@launch
+            }
+
+            openXiaomiThemeStore()
+        }
+    }
+
+    private fun startWirelessPairingFlow() {
+        if (!LocalAdbManager.isDeveloperOptionsEnabled(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Bật Tùy chọn nhà phát triển (1 lần)")
+                .setMessage(
+                    "Máy bạn chưa bật Tùy chọn nhà phát triển.\n\n" +
+                        "App sẽ mở thẳng trang Thông tin thiết bị cho bạn:\n" +
+                        "• Chạm 7 lần liên tiếp vào dòng 'Phiên bản HĐH / OS version'.\n" +
+                        "• Sau đó quay lại app này!"
+                )
+                .setPositiveButton("Mở Thông tin thiết bị") { _, _ ->
+                    try {
+                        startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+                    } catch (_: Exception) {
+                        startActivity(Intent(Settings.ACTION_SETTINGS))
+                    }
+                }
+                .setNegativeButton("Để sau", null)
+                .show()
             return
         }
 
-        // Start mDNS pairing service automatically BEFORE jumping to Developer Options
-        AdbPairingService.start(this)
+        val svcIntent = Intent(this, AdbPairingService::class.java).apply {
+            action = AdbPairingService.ACTION_START_PAIRING
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(svcIntent)
+            } else {
+                startService(svcIntent)
+            }
+        } catch (_: Throwable) {
+        }
+
         AlertDialog.Builder(this)
             .setTitle("Ghép nối Gỡ lỗi không dây (1 lần duy nhất)")
             .setMessage(
-                "App đã bật bộ tìm cổng ngầm. Bạn chọn 1 trong 2 cách:\n\n" +
-                    "• Cách 1 (Nhanh nhất): Mở Gỡ lỗi không dây → chọn 'Ghép nối bằng mã' → vuốt thanh thông báo xuống bấm 'Nhập mã 6 số'.\n" +
-                    "  (Mẹo HyperOS: nếu thông báo không hiện ô nhập mã, bấm 'Đổi kiểu TB' bên dưới → đổi Kiểu thông báo sang Android).\n\n" +
-                    "• Cách 2 (Chắc chắn 100%): Mở app này dạng Cửa sổ nổi / Chia đôi màn hình cùng trang Gỡ lỗi không dây rồi bấm 'Nhập mã 6 số' bên dưới (cổng sẽ tự điền sẵn)."
+                "App đã bật bộ tìm cổng ngầm. Chọn 1 trong 2 cách:\n\n" +
+                    "• Cách 1 (Nhanh nhất): Mở Gỡ lỗi không dây → 'Ghép nối bằng mã' → vuốt thông báo xuống bấm 'Nhập mã 6 số'.\n" +
+                    "• Cách 2 (Chắc chắn 100%): Mở app này dạng Cửa sổ nổi / Chia đôi màn hình cùng trang Gỡ lỗi không dây rồi bấm 'Nhập mã 6 số' bên dưới (cổng tự điền sẵn)."
             )
-            .setPositiveButton("Mở Gỡ lỗi không dây") { _, _ -> openDevOptions() }
-            .setNeutralButton("Nhập mã 6 số") { _, _ -> showManualPairingDialog() }
-            .setNegativeButton("Đổi kiểu TB") { _, _ -> openNotificationSettings() }
-            .show()
-    }
-
-    private fun beginWirelessPairingFlow() {
-        if (!hasNotifPermission() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        continueAfterNotifPermission()
-    }
-
-    private fun smartOpenDevOptionsOrAboutPhone() {
-        if (LocalAdbManager.isDeveloperOptionsEnabled(this)) {
-            AdbPairingService.start(this)
-            openDevOptions()
-        } else {
-            toast("Chạm 7 lần vào 'Phiên bản OS' để mở Tuỳ chọn nhà phát triển.")
-            try {
-                startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
-            } catch (_: Exception) {
-                startActivity(Intent(Settings.ACTION_SETTINGS))
+            .setPositiveButton("Mở Gỡ lỗi không dây") { _, _ ->
+                openWirelessDebuggingSettingsSmart()
             }
-        }
-    }
-
-    private fun openDevOptions() {
-        try {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-        } catch (_: Exception) {
-            startActivity(Intent(Settings.ACTION_SETTINGS))
-        }
-    }
-
-    private fun openAppSettingsForBattery() {
-        try {
-            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                data = Uri.parse("package:$packageName")
+            .setNeutralButton("Nhập mã 6 số") { _, _ ->
+                showManualPairingDialog()
             }
-            startActivity(intent)
-            toast("Bật 'Tự khởi chạy' và chọn Pin → 'Không hạn chế'.")
-        } catch (_: Exception) {
-            startActivity(Intent(Settings.ACTION_SETTINGS))
-        }
-    }
-
-    private fun openNotificationSettings() {
-        try {
-            startActivity(Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS))
-            toast("Trên HyperOS: vào Thông báo → Kiểu thông báo → chọn Android.")
-        } catch (_: Exception) {
-            startActivity(Intent(Settings.ACTION_SETTINGS))
-        }
-    }
-
-    private fun showSimpleGuideDialog(
-        title: String,
-        message: String,
-        positiveText: String,
-        onPositive: () -> Unit
-    ) {
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setMessage(message)
-            .setPositiveButton(positiveText) { _, _ -> onPositive() }
-            .setNegativeButton("Để sau", null)
+            .setNegativeButton("Đóng", null)
             .show()
     }
 
     private fun showManualPairingDialog() {
-        AdbPairingService.start(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 8)
         }
+        val detectedPort = AdbPairingService.lastDetectedPort
+        val detectedHost = AdbPairingService.lastDetectedHost ?: "127.0.0.1"
         val etPort = EditText(this).apply {
-            hint = "Cổng (5 số sau dấu : — tự điền nếu dò thấy)"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            if (AdbPairingService.discoveredPort > 0) setText(AdbPairingService.discoveredPort.toString())
+            hint = "Cổng ghép nối (5 số, VD: 37123)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            if (detectedPort > 0) setText(detectedPort.toString())
         }
         val etCode = EditText(this).apply {
-            hint = "Nhập mã ghép nối 6 chữ số"
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            hint = "Mã ghép nối Wi-Fi (6 số)"
+            inputType = InputType.TYPE_CLASS_NUMBER
         }
         layout.addView(etPort)
         layout.addView(etCode)
 
-        val portWatcher: (String, Int) -> Unit = { _, port ->
-            runOnUiThread {
-                if (etPort.text.isNullOrBlank()) {
-                    etPort.setText(port.toString())
-                }
-            }
+        val subtitle = if (detectedPort > 0) {
+            "Đã tự tìm thấy cổng: $detectedPort ($detectedHost)"
+        } else {
+            "Nhập 5 số sau dấu ':' và mã 6 số trên màn hình Gỡ lỗi không dây"
         }
-        AdbPairingService.addPortListener(portWatcher)
 
-        val dlg = AlertDialog.Builder(this)
+        AlertDialog.Builder(this)
             .setTitle("Nhập mã ghép nối 6 số")
+            .setMessage(subtitle)
             .setView(layout)
-            .setPositiveButton("Ghép nối & Tự Việt hoá") { _, _ ->
-                val port = etPort.text.toString().trim().toIntOrNull() ?: AdbPairingService.discoveredPort
-                val code = etCode.text.toString().trim().filter { it.isDigit() }
+            .setPositiveButton("Ghép nối ngay") { _, _ ->
+                val port = etPort.text.toString().trim().toIntOrNull() ?: 0
+                val code = etCode.text.toString().trim()
                 if (port <= 0 || code.length != 6) {
-                    toast("Cần nhập đúng cổng (5 số sau dấu :) và mã 6 số.")
+                    toast("Vui lòng nhập đúng Cổng (5 số) và Mã (6 số)!")
                     return@setPositiveButton
                 }
                 lifecycleScope.launch {
-                    appendLog("Đang ghép nối cổng $port...")
-                    val pr = LocalAdbManager.pair(this@MainActivity, AdbPairingService.discoveredHost, port, code)
-                    if (pr.isSuccess) {
-                        appendLog("Ghép nối thành công! Đang tự động kết nối & ép vi-VN...")
-                        val cr = LocalAdbManager.autoConnect(this@MainActivity, 9000L)
-                        if (cr.isSuccess) {
-                            runFullAutoSetupSilently(showDoneToast = true)
+                    toast("Đang ghép nối cổng $port...")
+                    val pairRes = LocalAdbManager.pair(this@MainActivity, detectedHost, port, code)
+                    pairRes.onSuccess {
+                        val connRes = LocalAdbManager.autoConnect(this@MainActivity, 8000L)
+                        if (connRes.isSuccess) {
+                            val autoRes = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
+                            isVietnameseLocaleApplied = true
+                            appendLog("Ghép nối & Việt hoá gốc: ${autoRes.getOrNull() ?: "OK"}")
+                            toast("Ghép nối thành công! Đã ép vi-VN & Fix FCM!")
+                            refreshDeviceAndPackages()
+                            refreshAutoPilotChecklist()
                         } else {
-                            toast("Đã ghép nối! Hãy bật Gỡ lỗi không dây rồi bấm lại nút Tự động.")
+                            toast("Đã ghép nối! Hãy bấm 'Chạy Việt Hoá Gốc Ngay'.")
                         }
-                    } else {
-                        appendLog("Lỗi ghép nối: ${pr.exceptionOrNull()?.message}")
-                        toast(pr.exceptionOrNull()?.message ?: "Ghép nối thất bại.")
+                    }.onFailure { err ->
+                        appendLog("Lỗi ghép nối: ${err.message}")
+                        toast(err.message ?: "Ghép nối thất bại")
                     }
                 }
             }
             .setNegativeButton("Huỷ", null)
-            .create()
-
-        dlg.setOnDismissListener {
-            AdbPairingService.removePortListener(portWatcher)
-        }
-        dlg.show()
+            .show()
     }
 
-    private fun setupOverlayTab() {
-        binding.switchOverlayMaster.isChecked = AppPrefs.isOverlayEnabled(this)
-        binding.switchOverlayMaster.setOnCheckedChangeListener { _, isChecked ->
-            AppPrefs.setOverlayEnabled(this, isChecked)
-            HyperOsTranslateAccessibilityService.refreshNow()
-        }
-
-        binding.switchAllApps.isChecked = AppPrefs.isTranslateAllApps(this)
-        binding.switchAllApps.setOnCheckedChangeListener { _, isChecked ->
-            AppPrefs.setTranslateAllApps(this, isChecked)
-            HyperOsTranslateAccessibilityService.refreshNow()
-        }
-
-        when (AppPrefs.getTranslateMode(this)) {
-            0 -> binding.rbModeBoth.isChecked = true
-            1 -> binding.rbModeCnOnly.isChecked = true
-            2 -> binding.rbModeEnOnly.isChecked = true
-        }
-        binding.rgTranslateMode.setOnCheckedChangeListener { _, checkedId ->
-            val mode = when (checkedId) {
-                R.id.rbModeCnOnly -> 1
-                R.id.rbModeEnOnly -> 2
-                else -> 0
+    private fun openWirelessDebuggingSettingsSmart() {
+        val candidates = listOf(
+            Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"),
+            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (intent in candidates) {
+            try {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(intent)
+                return
+            } catch (_: Throwable) {
             }
-            AppPrefs.setTranslateMode(this, mode)
-            HyperOsTranslateAccessibilityService.refreshNow()
         }
-
-        val currentAlpha = AppPrefs.getOverlayAlpha(this)
-        binding.seekOverlayAlpha.progress = (currentAlpha - 190).coerceIn(0, 65)
-        binding.tvAlphaValue.text = "Độ đục nền nhãn dịch: ${(currentAlpha * 100) / 255}%"
-        binding.seekOverlayAlpha.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                val alpha = 190 + progress
-                binding.tvAlphaValue.text = "Độ đục nền nhãn dịch: ${(alpha * 100) / 255}%"
-                AppPrefs.setOverlayAlpha(this@MainActivity, alpha)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                HyperOsTranslateAccessibilityService.refreshNow()
-            }
-        })
-
-        binding.tvSystemPackagesList.text =
-            "Gói hệ thống HyperOS 4 được theo dõi mặc định (${AppPrefs.DEFAULT_SYSTEM_PACKAGES.size} gói):\n" +
-                AppPrefs.DEFAULT_SYSTEM_PACKAGES.joinToString(", ")
     }
 
     private fun setupDictionaryTab() {
@@ -549,7 +587,6 @@ class MainActivity : AppCompatActivity() {
             toast("Đã sao chép JSON từ điển tuỳ chỉnh vào bộ nhớ tạm!")
         }
         binding.btnImportDict.setOnClickListener { showImportDictDialog() }
-
         refreshDictList()
     }
 
@@ -711,7 +748,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(48, 24, 48, 8)
         }
         val etSrc = EditText(this).apply { hint = "Chữ gốc (Tiếng Trung hoặc Tiếng Anh)" }
-        val etDst = EditText(this).apply { hint = "Nghĩa Tiếng Việt hiển thị" }
+        val etDst = EditText(this).apply { hint = "Nghĩa Tiếng Việt trong Theme gốc" }
         layout.addView(etSrc)
         layout.addView(etDst)
 
@@ -724,8 +761,7 @@ class MainActivity : AppCompatActivity() {
                 if (s.isNotEmpty() && d.isNotEmpty()) {
                     DictionaryRepository.putCustomEntry(this, s, d)
                     refreshDictList()
-                    HyperOsTranslateAccessibilityService.refreshNow()
-                    toast("Đã thêm: $s → $d")
+                    toast("Đã thêm: $s → $d (tạo lại .mtz để áp dụng)")
                 }
             }
             .setNegativeButton("Huỷ", null)
@@ -734,7 +770,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showImportDictDialog() {
         val etJson = EditText(this).apply {
-            hint = "{\"设置\": \"Cài đặt\", \"HyperIsland\": \"Đảo thông minh\"}"
+            hint = "{\"Settings\": \"Cài đặt\", \"WLAN\": \"Wi-Fi\"}"
             minLines = 4
         }
         AlertDialog.Builder(this)
@@ -744,7 +780,6 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val count = DictionaryRepository.importCustomJson(this, etJson.text.toString())
                     refreshDictList()
-                    HyperOsTranslateAccessibilityService.refreshNow()
                     toast("Đã nhập thành công $count mục!")
                 } catch (e: Exception) {
                     toast("JSON không hợp lệ: ${e.message}")
@@ -757,7 +792,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateAdbUi(status: AdbStatus) {
         when (status) {
             AdbStatus.DISCONNECTED -> {
-                binding.tvShizukuStatus.text = "Chưa ghép nối • Không cần Shizuku! Ghép nối Gỡ lỗi không dây đúng 1 lần duy nhất."
+                binding.tvShizukuStatus.text = "Chưa ghép nối • Ghép nối Gỡ lỗi không dây đúng 1 lần (không cần Shizuku)."
                 binding.btnShizukuAction.text = "Ghép nối 6 số"
             }
             AdbStatus.PAIRING -> {
@@ -775,46 +810,47 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateAccessibilityUi() {
-        val running = HyperOsTranslateAccessibilityService.isRunning()
-        binding.tvAccessibilityStatus.text = if (running) {
-            "Đang hoạt động • Sẵn sàng dịch phủ giao diện HyperOS 4"
-        } else {
-            "Chưa bật • Sau khi ghép nối app sẽ tự bật, hoặc nhấn nút bên dưới"
-        }
+    private fun refreshDeviceSummaryBase() {
+        val locale = Locale.getDefault().toLanguageTag()
+        binding.tvDeviceSummary.text =
+            "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n" +
+                "Ngôn ngữ hiện tại: $locale"
     }
 
     private fun refreshDeviceAndPackages() {
+        if (!LocalAdbManager.isConnected()) return
         lifecycleScope.launch {
             val info = LocalAdbManager.getDeviceHyperOsInfo(this@MainActivity)
-            if (info.isNotEmpty()) {
-                val osName = info["os"].orEmpty().ifBlank { "HyperOS" }
-                val inc = info["inc"].orEmpty()
-                val sysLocale = info["locale"].orEmpty()
-                val region = info["region"].orEmpty()
-                binding.tvDeviceSummary.text =
-                    "${Build.MANUFACTURER} ${Build.MODEL} • $osName ($inc)\nAndroid ${Build.VERSION.RELEASE} • Vùng: $region • Locale: $sysLocale"
+            val osName = info["os"].orEmpty().ifEmpty { "HyperOS" }
+            val inc = info["inc"].orEmpty()
+            val loc = info["locale"].orEmpty().ifEmpty { Locale.getDefault().toLanguageTag() }
+            if (loc.startsWith("vi", ignoreCase = true)) {
+                isVietnameseLocaleApplied = true
             }
+            binding.tvDeviceSummary.text =
+                "${Build.MANUFACTURER} ${Build.MODEL} • $osName ($inc)\n" +
+                    "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) • Locale: $loc"
+
             val installed = LocalAdbManager.getInstalledPackages(this@MainActivity)
             if (installed.isNotEmpty()) {
-                bloatItems.forEach { item ->
-                    item.isInstalled = installed.contains(item.packageName)
-                    if (!item.isInstalled) item.isSelected = false
-                }
+                bloatItems.forEach { it.isInstalled = installed.contains(it.packageName) }
                 bloatAdapter.notifyDataSetChanged()
                 updateDebloatButtonText()
             }
+            refreshAutoPilotChecklist()
         }
     }
 
     private fun updateDebloatButtonText() {
-        val count = bloatItems.count { it.isSelected && it.isInstalled }
-        binding.btnRemoveSelectedBloat.text = "Gỡ đã chọn ($count)"
+        val sel = bloatItems.count { it.isSelected && it.isInstalled }
+        val inst = bloatItems.count { it.isInstalled }
+        binding.btnRemoveSelectedBloat.text = "Gỡ $sel gói đã chọn (Tìm thấy $inst gói China)"
     }
 
     private fun appendLog(msg: String) {
-        val cur = binding.tvCommandLog.text?.toString().orEmpty()
-        binding.tvCommandLog.text = if (cur.isBlank()) "> $msg" else "$cur\n> $msg"
+        val old = binding.tvLogOutput.text?.toString().orEmpty()
+        val lines = (listOf(msg) + old.lines()).take(12)
+        binding.tvLogOutput.text = lines.joinToString("\n")
     }
 
     private fun toast(msg: String) {

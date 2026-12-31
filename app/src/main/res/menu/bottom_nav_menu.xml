@@ -5,9 +5,9 @@
         android:icon="@drawable/ic_nav_home"
         android:title="Tổng quan" />
     <item
-        android:id="@+id/nav_overlay"
+        android:id="@+id/nav_theme"
         android:icon="@drawable/ic_translate_tile"
-        android:title="Dịch phủ" />
+        android:title="Theme gốc" />
     <item
         android:id="@+id/nav_dictionary"
         android:icon="@drawable/ic_nav_dict"
