@@ -8,7 +8,10 @@ import com.dnt.hyperos4viethoa.BuildConfig
 import com.dnt.hyperos4viethoa.data.AppPrefs
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -66,6 +69,7 @@ object LocalAdbManager {
     private var status: AdbStatus = AdbStatus.DISCONNECTED
 
     private val listeners = CopyOnWriteArrayList<(AdbStatus) -> Unit>()
+    private val shellMutex = Mutex()
 
     private fun getOrCreate(context: Context): LocalAdbConnection {
         val existing = conn
@@ -159,33 +163,54 @@ object LocalAdbManager {
 
     suspend fun runShell(context: Context, command: String): Result<String> =
         withContext(Dispatchers.IO) {
-            try {
-                val c = getOrCreate(context)
-                if (!c.isConnected) {
-                    val reconn = c.autoConnect(context.applicationContext, 6000L)
-                    if (!reconn || !c.isConnected) {
-                        setStatus(AdbStatus.DISCONNECTED)
-                        return@withContext Result.failure(
-                            IllegalStateException("ADB nội bộ chưa kết nối. Hãy ghép nối Gỡ lỗi không dây 1 lần trước.")
-                        )
-                    }
-                    setStatus(AdbStatus.READY)
-                }
+            shellMutex.withLock {
+                var lastError: Throwable? = null
+                for (attempt in 0..1) {
+                    try {
+                        val c = getOrCreate(context)
+                        if (!c.isConnected || attempt == 1) {
+                            if (attempt == 1) {
+                                try { c.disconnect() } catch (_: Throwable) {}
+                            }
+                            val reconn = c.autoConnect(context.applicationContext, 6000L)
+                            if (!reconn || !c.isConnected) {
+                                setStatus(AdbStatus.DISCONNECTED)
+                                return@withLock Result.failure(
+                                    IllegalStateException("ADB nội bộ chưa kết nối. Hãy bật Gỡ lỗi không dây hoặc ghép nối lại.")
+                                )
+                            }
+                            setStatus(AdbStatus.READY)
+                        }
 
-                val stream = c.openStream("shell:$command")
-                val out = ByteArrayOutputStream()
-                stream.use { s ->
-                    val input = s.openInputStream()
-                    val buf = ByteArray(4096)
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read <= 0) break
-                        out.write(buf, 0, read)
+                        val stream = c.openStream("shell:$command")
+                        val out = ByteArrayOutputStream()
+                        try {
+                            val input = stream.openInputStream()
+                            val buf = ByteArray(4096)
+                            while (true) {
+                                val read = try {
+                                    input.read(buf)
+                                } catch (ioe: IOException) {
+                                    val msg = ioe.message.orEmpty()
+                                    if (stream.isClosed || msg.contains("closed", ignoreCase = true) || msg.contains("EOF", ignoreCase = true)) {
+                                        // Normal EOF in libadb-android when remote shell command completes
+                                        -1
+                                    } else {
+                                        throw ioe
+                                    }
+                                }
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                            }
+                        } finally {
+                            try { stream.close() } catch (_: Throwable) {}
+                        }
+                        return@withLock Result.success(out.toString(StandardCharsets.UTF_8.name()).trim())
+                    } catch (t: Throwable) {
+                        lastError = t
                     }
                 }
-                Result.success(out.toString(StandardCharsets.UTF_8.name()).trim())
-            } catch (t: Throwable) {
-                Result.failure(IllegalStateException("${t.javaClass.simpleName}: ${t.message}"))
+                Result.failure(IllegalStateException("${lastError?.javaClass?.simpleName}: ${lastError?.message}"))
             }
         }
 
