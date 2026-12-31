@@ -22,6 +22,7 @@ import com.dnt.hyperos4viethoa.data.BloatwareCatalog
 import com.dnt.hyperos4viethoa.data.BloatwareItem
 import com.dnt.hyperos4viethoa.data.DictionaryRepository
 import com.dnt.hyperos4viethoa.databinding.ActivityMainBinding
+import com.dnt.hyperos4viethoa.shizuku.ShizukuAutoInstaller
 import com.dnt.hyperos4viethoa.shizuku.ShizukuManager
 import com.dnt.hyperos4viethoa.shizuku.ShizukuStatus
 import com.dnt.hyperos4viethoa.translate.HyperOsTranslateAccessibilityService
@@ -42,12 +43,21 @@ class MainActivity : AppCompatActivity() {
     private val bloatItems: MutableList<BloatwareItem> = BloatwareCatalog.getCatalog().toMutableList()
     private var pendingRelease: ReleaseInfo? = null
     private var downloadedApkFile: File? = null
+    private var isDownloadingShizuku = false
+    private var autoEnabledOnce = false
 
     private val shizukuListener: (ShizukuStatus) -> Unit = { status ->
         runOnUiThread {
             updateShizukuUi(status)
             if (status == ShizukuStatus.READY) {
                 refreshDeviceAndPackages()
+                if (!autoEnabledOnce && !HyperOsTranslateAccessibilityService.isRunning()) {
+                    autoEnabledOnce = true
+                    lifecycleScope.launch {
+                        ShizukuManager.enableAccessibilityAndWhitelist()
+                        updateAccessibilityUi()
+                    }
+                }
             }
         }
     }
@@ -74,6 +84,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateAccessibilityUi()
+        if (ShizukuManager.isBinderAlive() && ShizukuManager.hasPermission()) { ShizukuManager.bindServiceIfNeeded() }
         updateShizukuUi(ShizukuManager.getStatus())
     }
 
@@ -97,18 +108,12 @@ class MainActivity : AppCompatActivity() {
         binding.tvDeviceSummary.text =
             "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\nNgôn ngữ hiện tại: ${Locale.getDefault().toLanguageTag()}"
 
+        binding.btnAutoPilot.setOnClickListener {
+            runOneTapAutoPilot()
+        }
+
         binding.btnShizukuAction.setOnClickListener {
-            val status = ShizukuManager.getStatus()
-            if (status == ShizukuStatus.NOT_RUNNING) {
-                val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
-                if (launch != null) {
-                    startActivity(launch)
-                } else {
-                    toast("Chưa cài Shizuku. Hãy cài Shizuku và bật Gỡ lỗi không dây trước.")
-                }
-            } else {
-                ShizukuManager.requestPermissionOrBind()
-            }
+            handleSmartShizukuAction()
         }
 
         binding.btnApplyViLocale.setOnClickListener {
@@ -352,22 +357,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateShizukuUi(status: ShizukuStatus) {
+        val shizukuInstalled = ShizukuAutoInstaller.isInstalled(this)
         when (status) {
             ShizukuStatus.NOT_RUNNING -> {
-                binding.tvShizukuStatus.text = "Chưa chạy • Hãy mở Shizuku & bật Gỡ lỗi không dây"
-                binding.btnShizukuAction.text = "Mở Shizuku"
+                if (!shizukuInstalled) {
+                    binding.tvShizukuStatus.text = "Chưa cài Shizuku • Bấm nút bên dưới để tự tải & cài đặt ngay (không cần tìm link). Lưu ý: Lớp phủ dịch Cài đặt vẫn chạy được ngay mà không cần Shizuku."
+                    binding.btnShizukuAction.text = "Tự tải & Cài Shizuku"
+                    binding.btnAutoPilot.text = "Bước 1: Tự tải & Cài Shizuku ngay"
+                } else {
+                    binding.tvShizukuStatus.text = "Đã cài Shizuku nhưng chưa bật • Mở Shizuku rồi ghép nối Gỡ lỗi không dây."
+                    binding.btnShizukuAction.text = "Mở Shizuku"
+                    binding.btnAutoPilot.text = "Mở Shizuku để kích hoạt"
+                }
             }
             ShizukuStatus.NO_PERMISSION -> {
-                binding.tvShizukuStatus.text = "Shizuku đang chạy • Cần cấp quyền cho app"
+                binding.tvShizukuStatus.text = "Shizuku đang chạy • Bấm cấp quyền để app tự động Việt hoá."
                 binding.btnShizukuAction.text = "Cấp quyền Shizuku"
+                binding.btnAutoPilot.text = "Cấp quyền Shizuku & Tự Việt hoá"
             }
             ShizukuStatus.CONNECTING -> {
-                binding.tvShizukuStatus.text = "Đang kết nối cầu nối Shell Shizuku..."
+                binding.tvShizukuStatus.text = "Đang tự động kết nối cầu nối Shell Shizuku..."
                 binding.btnShizukuAction.text = "Kết nối lại"
+                binding.btnAutoPilot.text = "Đang kết nối Shizuku..."
             }
             ShizukuStatus.READY -> {
-                binding.tvShizukuStatus.text = "Sẵn sàng (Quyền ADB Shell UID 2000)"
+                binding.tvShizukuStatus.text = "Sẵn sàng (Quyền ADB Shell UID 2000) • Tự động hoá hoàn toàn"
                 binding.btnShizukuAction.text = "Đã kết nối"
+                binding.btnAutoPilot.text = "Việt Hoá Toàn Bộ HyperOS 4 (1 Chạm)"
             }
         }
     }
@@ -507,6 +523,100 @@ class MainActivity : AppCompatActivity() {
                 binding.tvUpdateStatus.text = "Tải bản cập nhật thất bại: ${err.message}"
                 binding.btnInstallUpdate.text = "Thử tải lại"
                 binding.btnInstallUpdate.visibility = View.VISIBLE
+            }
+        }
+    }
+
+
+    private fun handleSmartShizukuAction() {
+        if (!ShizukuAutoInstaller.isInstalled(this)) {
+            startAutoDownloadShizuku()
+            return
+        }
+        val status = ShizukuManager.getStatus()
+        if (status == ShizukuStatus.NOT_RUNNING) {
+            val launch = packageManager.getLaunchIntentForPackage(ShizukuAutoInstaller.SHIZUKU_PKG)
+            if (launch != null) {
+                startActivity(launch)
+                toast("Trong Shizuku: chọn Ghép nối qua Gỡ lỗi không dây rồi bấm Bắt đầu.")
+            } else {
+                startAutoDownloadShizuku()
+            }
+        } else {
+            ShizukuManager.requestPermissionOrBind()
+        }
+    }
+
+    private fun runOneTapAutoPilot() {
+        val status = ShizukuManager.getStatus()
+        when (status) {
+            ShizukuStatus.NOT_RUNNING -> {
+                if (!ShizukuAutoInstaller.isInstalled(this)) {
+                    startAutoDownloadShizuku()
+                } else {
+                    // If Accessibility isn't on yet, remind user they can also enable overlay immediately
+                    handleSmartShizukuAction()
+                }
+            }
+            ShizukuStatus.NO_PERMISSION, ShizukuStatus.CONNECTING -> {
+                ShizukuManager.requestPermissionOrBind()
+            }
+            ShizukuStatus.READY -> {
+                lifecycleScope.launch {
+                    appendLog("Đang chạy Việt Hoá Tự Động 1 Chạm (vi-VN + tự bật Trợ năng + chống tắt nền)...")
+                    val res = ShizukuManager.runFullAutoLocalization()
+                    res.onSuccess { out ->
+                        appendLog("Hoàn tất tự động: $out")
+                        AppPrefs.setOverlayEnabled(this@MainActivity, true)
+                        HyperOsTranslateAccessibilityService.refreshNow()
+                        updateAccessibilityUi()
+                        refreshDeviceAndPackages()
+                        toast("Xong! Đã ép Tiếng Việt (vi-VN) và tự bật Lớp phủ dịch HyperOS 4.")
+                    }.onFailure { err ->
+                        appendLog("Lỗi tự động: ${err.message}")
+                        toast(err.message ?: "Không thể chạy tự động qua Shizuku")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startAutoDownloadShizuku() {
+        if (isDownloadingShizuku) {
+            toast("Đang tải Shizuku, vui lòng đợi giây lát...")
+            return
+        }
+        isDownloadingShizuku = true
+        binding.progressShizukuDownload.visibility = View.VISIBLE
+        binding.progressShizukuDownload.progress = 0
+        binding.btnAutoPilot.text = "Đang tải Shizuku chính chủ..."
+        binding.btnShizukuAction.isEnabled = false
+        appendLog("Đang tự động tải Shizuku chính chủ...")
+
+        lifecycleScope.launch {
+            val res = ShizukuAutoInstaller.downloadLatestShizukuApk(this@MainActivity) { pct ->
+                runOnUiThread {
+                    binding.progressShizukuDownload.progress = pct
+                    binding.btnAutoPilot.text = "Đang tải Shizuku ($pct%)..."
+                }
+            }
+            isDownloadingShizuku = false
+            binding.progressShizukuDownload.visibility = View.GONE
+            binding.btnShizukuAction.isEnabled = true
+
+            res.onSuccess { apkFile ->
+                appendLog("Đã tải xong Shizuku, đang mở trình cài đặt...")
+                val started = ShizukuAutoInstaller.installShizukuApk(this@MainActivity, apkFile)
+                if (!started) {
+                    toast("Hãy bật quyền 'Cài đặt ứng dụng không xác định' cho app rồi bấm lại để cài Shizuku.")
+                } else {
+                    toast("Bấm Cài đặt để cài Shizuku, sau đó mở lại app này!")
+                }
+                updateShizukuUi(ShizukuManager.getStatus())
+            }.onFailure { err ->
+                appendLog("Lỗi tải Shizuku: ${err.message}")
+                toast("Không tải được Shizuku: ${err.message}")
+                updateShizukuUi(ShizukuManager.getStatus())
             }
         }
     }

@@ -218,4 +218,30 @@ object ShizukuManager {
         val st = getStatus()
         listeners.forEach { it(st) }
     }
+
+    suspend fun enableAccessibilityAndWhitelist(): Result<String> {
+        val svc = "${BuildConfig.APPLICATION_ID}/com.dnt.hyperos4viethoa.translate.HyperOsTranslateAccessibilityService"
+        val cmd = """
+            CUR=$(settings get secure enabled_accessibility_services)
+            if [ -z "$CUR" ] || [ "$CUR" = "null" ]; then
+                settings put secure enabled_accessibility_services "$svc"
+            elif ! echo "$CUR" | grep -q "$svc"; then
+                settings put secure enabled_accessibility_services "$CUR:$svc"
+            fi
+            settings put secure accessibility_enabled 1
+            dumpsys deviceidle whitelist +${BuildConfig.APPLICATION_ID} 2>/dev/null || true
+            dumpsys deviceidle whitelist +moe.shizuku.privileged.api 2>/dev/null || true
+            echo "ACCESSIBILITY_AUTO_OK"
+        """.trimIndent()
+        return runShell(cmd)
+    }
+
+    suspend fun runFullAutoLocalization(): Result<String> {
+        val r1 = applyVietnameseLocale()
+        if (r1.isFailure) return r1
+        val r2 = enableAccessibilityAndWhitelist()
+        val combined = listOfNotNull(r1.getOrNull(), r2.getOrNull()).joinToString(" | ")
+        return Result.success(combined)
+    }
+
 }
