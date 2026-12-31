@@ -859,7 +859,7 @@ class MainActivity : AppCompatActivity() {
             val info = LocalAdbManager.getDeviceHyperOsInfo(this@MainActivity)
             val osName = info["os"].orEmpty().ifEmpty { "HyperOS" }
             val inc = info["inc"].orEmpty()
-            val loc = info["locale"].orEmpty().ifEmpty { Locale.getDefault().toLanguageTag() }
+            val loc = Locale.getDefault().toLanguageTag()
             if (loc.startsWith("vi", ignoreCase = true)) {
                 isVietnameseLocaleApplied = true
             }

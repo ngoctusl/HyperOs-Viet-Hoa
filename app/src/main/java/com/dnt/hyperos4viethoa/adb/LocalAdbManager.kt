@@ -199,7 +199,7 @@ object LocalAdbManager {
                         val killer = watchdog.schedule({
                             timedOut.set(true)
                             try { stream.close() } catch (_: Throwable) {}
-                        }, 7, TimeUnit.SECONDS)
+                        }, 15, TimeUnit.SECONDS)
 
                         val sb = StringBuilder()
                         var sawSentinel = false
@@ -214,7 +214,7 @@ object LocalAdbManager {
                                 val line = try {
                                     reader.readLine()
                                 } catch (ioe: IOException) {
-                                    if (timedOut.get()) throw IOException("ADB shell timeout (7s)")
+                                    if (timedOut.get()) throw IOException("ADB shell timeout (15s)")
                                     // Normal EOF when adbd closes the shell stream
                                     null
                                 }
@@ -234,7 +234,7 @@ object LocalAdbManager {
                         }
 
                         if (timedOut.get() && !sawSentinel) {
-                            throw IOException("Hết thời gian chờ lệnh ADB (7s)")
+                            throw IOException("Hết thời gian chờ lệnh ADB (15s)")
                         }
                         return@withLock Result.success(sb.toString().trim())
                     } catch (t: Throwable) {
@@ -247,24 +247,40 @@ object LocalAdbManager {
         }
 
     suspend fun applyVietnameseLocale(context: Context): Result<String> {
-        val cmd = listOf(
+        val grantCmd = listOf(
+            "pm grant ${BuildConfig.APPLICATION_ID} android.permission.CHANGE_CONFIGURATION 2>/dev/null || true",
+            "pm grant ${BuildConfig.APPLICATION_ID} android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true",
             "settings put system system_locales vi-VN",
             "settings put system locale_preferences vi-VN",
-            "setprop persist.sys.locale vi-VN 2>/dev/null || true",
-            "pm grant ${BuildConfig.APPLICATION_ID} android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true",
-            "echo \"system_locales=\$(settings get system system_locales)\""
+            "for p in com.android.vending com.google.android.gms com.android.chrome com.google.android.youtube com.google.android.apps.maps; do cmd locale set-app-locales \$p --user 0 --locales vi-VN 2>/dev/null || true; done",
+            "for p in \$(pm list packages -3 --user 0 | cut -d: -f2); do cmd locale set-app-locales \$p --user 0 --locales vi-VN 2>/dev/null || true; done",
+            "echo LOCALE_SHELL_OK"
         ).joinToString("; ")
-        return runShell(context, cmd)
+        val shellRes = runShell(context, grantCmd)
+        if (shellRes.isFailure) return shellRes
+
+        // Now flip the REAL system-wide Android 17 locale via IActivityManager.updatePersistentConfiguration!
+        val sysRes = SystemLocaleApplier.applySystemLocale("vi-VN")
+        val detail = buildString {
+            append(shellRes.getOrNull().orEmpty())
+            append(" | ")
+            append(sysRes.getOrNull() ?: ("SysLocale: " + sysRes.exceptionOrNull()?.message))
+        }
+        return Result.success(detail)
     }
 
     suspend fun restoreLocale(context: Context, localeTag: String): Result<String> {
         val cmd = listOf(
+            "pm grant ${BuildConfig.APPLICATION_ID} android.permission.CHANGE_CONFIGURATION 2>/dev/null || true",
             "settings put system system_locales $localeTag",
             "settings put system locale_preferences $localeTag",
-            "setprop persist.sys.locale $localeTag 2>/dev/null || true",
-            "echo \"system_locales=\$(settings get system system_locales)\""
+            "for p in \$(pm list packages -3 --user 0 | cut -d: -f2); do cmd locale set-app-locales \$p --user 0 --locales $localeTag 2>/dev/null || true; done",
+            "echo RESTORE_OK"
         ).joinToString("; ")
-        return runShell(context, cmd)
+        val shellRes = runShell(context, cmd)
+        if (shellRes.isFailure) return shellRes
+        val sysRes = SystemLocaleApplier.applySystemLocale(localeTag)
+        return Result.success("${shellRes.getOrNull()} | ${sysRes.getOrNull() ?: sysRes.exceptionOrNull()?.message}")
     }
 
     suspend fun applyThemeAntiReset(context: Context): Result<String> {
@@ -289,18 +305,11 @@ object LocalAdbManager {
     }
 
     suspend fun runFullAutoLocalization(context: Context): Result<String> {
-        val combined = listOf(
-            "settings put system system_locales vi-VN",
-            "settings put system locale_preferences vi-VN",
-            "setprop persist.sys.locale vi-VN 2>/dev/null || true",
-            "cmd jobscheduler cancel com.android.thememanager 2>/dev/null || true",
-            "cmd appops set com.android.thememanager RUN_IN_BACKGROUND ignore 2>/dev/null || true",
-            "cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true",
-            "dumpsys deviceidle whitelist +com.google.android.gms 2>/dev/null || true",
-            "dumpsys deviceidle whitelist +${BuildConfig.APPLICATION_ID} 2>/dev/null || true",
-            "echo \"LOCALE=\$(settings get system system_locales)\""
-        ).joinToString("; ")
-        return runShell(context, combined)
+        val r1 = applyVietnameseLocale(context)
+        if (r1.isFailure) return r1
+        val r2 = applyThemeAntiReset(context)
+        val r3 = applyFcmNotificationFix(context)
+        return Result.success(listOfNotNull(r1.getOrNull(), r2.getOrNull(), r3.getOrNull()).joinToString(" | "))
     }
 
     suspend fun getDeviceHyperOsInfo(context: Context): Map<String, String> {
