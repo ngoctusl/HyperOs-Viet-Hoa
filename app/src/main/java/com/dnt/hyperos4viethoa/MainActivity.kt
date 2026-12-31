@@ -120,6 +120,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Only auto-connect ADB silently if the device was already paired before (avoids Android 17 startup crash)
+        if (intent?.getBooleanExtra("open_manual_pairing", false) == true) {
+            showManualPairingDialog()
+        }
+
         if (AppPrefs.hasPairedAdb(this)) {
             lifecycleScope.launch {
                 val res = LocalAdbManager.autoConnect(this@MainActivity, 4500L)
@@ -329,17 +333,18 @@ class MainActivity : AppCompatActivity() {
 
         // Start mDNS pairing service automatically BEFORE jumping to Developer Options
         AdbPairingService.start(this)
-        showSimpleGuideDialog(
-            "Bước bắt buộc duy nhất: Nhập mã ghép nối 6 số",
-            "App đã tự bật bộ lắng nghe ngầm rồi. Bạn chỉ cần làm đúng 3 chạm:\n\n" +
-                "1. Gạt BẬT dòng 'Gỡ lỗi không dây' (Wireless debugging).\n" +
-                "2. Chạm vào chữ 'Gỡ lỗi không dây' → chọn 'Ghép nối thiết bị bằng mã ghép nối'.\n" +
-                "3. Vuốt thông báo xuống → nhập mã 6 số vào thông báo của app này.\n\n" +
-                "Xong bước đó, app sẽ TỰ ĐỘNG ép Tiếng Việt, TỰ BẬT Trợ năng và chống tắt nền hết cho bạn!",
-            "Mở Gỡ lỗi không dây"
-        ) {
-            openDevOptions()
-        }
+        AlertDialog.Builder(this)
+            .setTitle("Ghép nối Gỡ lỗi không dây (1 lần duy nhất)")
+            .setMessage(
+                "App đã bật bộ tìm cổng ngầm. Bạn chọn 1 trong 2 cách:\n\n" +
+                    "• Cách 1 (Nhanh nhất): Mở Gỡ lỗi không dây → chọn 'Ghép nối bằng mã' → vuốt thanh thông báo xuống bấm 'Nhập mã 6 số'.\n" +
+                    "  (Mẹo HyperOS: nếu thông báo không hiện ô nhập mã, bấm 'Đổi kiểu TB' bên dưới → đổi Kiểu thông báo sang Android).\n\n" +
+                    "• Cách 2 (Chắc chắn 100%): Mở app này dạng Cửa sổ nổi / Chia đôi màn hình cùng trang Gỡ lỗi không dây rồi bấm 'Nhập mã 6 số' bên dưới (cổng sẽ tự điền sẵn)."
+            )
+            .setPositiveButton("Mở Gỡ lỗi không dây") { _, _ -> openDevOptions() }
+            .setNeutralButton("Nhập mã 6 số") { _, _ -> showManualPairingDialog() }
+            .setNegativeButton("Đổi kiểu TB") { _, _ -> openNotificationSettings() }
+            .show()
     }
 
     private fun beginWirelessPairingFlow() {
@@ -408,33 +413,47 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showManualPairingDialog() {
+        AdbPairingService.start(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 8)
         }
         val etPort = EditText(this).apply {
-            hint = "Cổng ghép nối (VD: 37451)"
+            hint = "Cổng (5 số sau dấu : — tự điền nếu dò thấy)"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
             if (AdbPairingService.discoveredPort > 0) setText(AdbPairingService.discoveredPort.toString())
         }
         val etCode = EditText(this).apply {
-            hint = "Mã ghép nối 6 chữ số"
+            hint = "Nhập mã ghép nối 6 chữ số"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
         }
         layout.addView(etPort)
         layout.addView(etCode)
 
-        AlertDialog.Builder(this)
-            .setTitle("Nhập mã ghép nối thủ công")
+        val portWatcher: (String, Int) -> Unit = { _, port ->
+            runOnUiThread {
+                if (etPort.text.isNullOrBlank()) {
+                    etPort.setText(port.toString())
+                }
+            }
+        }
+        AdbPairingService.addPortListener(portWatcher)
+
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Nhập mã ghép nối 6 số")
             .setView(layout)
             .setPositiveButton("Ghép nối & Tự Việt hoá") { _, _ ->
-                val port = etPort.text.toString().trim().toIntOrNull() ?: 0
-                val code = etCode.text.toString().trim()
+                val port = etPort.text.toString().trim().toIntOrNull() ?: AdbPairingService.discoveredPort
+                val code = etCode.text.toString().trim().filter { it.isDigit() }
                 if (port <= 0 || code.length != 6) {
-                    toast("Cần nhập đúng cổng và mã 6 số.")
+                    toast("Cần nhập đúng cổng (5 số sau dấu :) và mã 6 số.")
                     return@setPositiveButton
                 }
                 lifecycleScope.launch {
-                    val pr = LocalAdbManager.pair(this@MainActivity, "127.0.0.1", port, code)
+                    appendLog("Đang ghép nối cổng $port...")
+                    val pr = LocalAdbManager.pair(this@MainActivity, AdbPairingService.discoveredHost, port, code)
                     if (pr.isSuccess) {
+                        appendLog("Ghép nối thành công! Đang tự động kết nối & ép vi-VN...")
                         val cr = LocalAdbManager.autoConnect(this@MainActivity, 9000L)
                         if (cr.isSuccess) {
                             runFullAutoSetupSilently(showDoneToast = true)
@@ -442,12 +461,18 @@ class MainActivity : AppCompatActivity() {
                             toast("Đã ghép nối! Hãy bật Gỡ lỗi không dây rồi bấm lại nút Tự động.")
                         }
                     } else {
+                        appendLog("Lỗi ghép nối: ${pr.exceptionOrNull()?.message}")
                         toast(pr.exceptionOrNull()?.message ?: "Ghép nối thất bại.")
                     }
                 }
             }
             .setNegativeButton("Huỷ", null)
-            .show()
+            .create()
+
+        dlg.setOnDismissListener {
+            AdbPairingService.removePortListener(portWatcher)
+        }
+        dlg.show()
     }
 
     private fun setupOverlayTab() {
