@@ -52,7 +52,7 @@ object MiuiBackupPatcher {
 
     suspend fun patchLatestThemeBackup(
         context: Context,
-        built: BuiltThemeInfo,
+        built: ThemeBuildResult,
         stageDir: File
     ): BakPatchResult {
         val probeLog = File(stageDir, "bak_probe.txt")
