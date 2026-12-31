@@ -13,7 +13,6 @@ object AppPrefs {
     private const val KEY_OVERLAY_ALPHA = "overlay_alpha" // 200..255
     private const val KEY_CUSTOM_DICT = "custom_dict_json"
     private const val KEY_ENABLED_PACKAGES = "enabled_packages"
-    private const val KEY_AUTO_DOWNLOAD_UPDATE = "auto_download_update"
 
     val DEFAULT_SYSTEM_PACKAGES = linkedSetOf(
         "com.android.settings",
@@ -102,12 +101,5 @@ object AppPrefs {
             }
         }
         prefs(context).edit().putString(KEY_CUSTOM_DICT, obj.toString()).apply()
-    }
-
-    fun isAutoDownloadUpdateEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_AUTO_DOWNLOAD_UPDATE, true)
-
-    fun setAutoDownloadUpdateEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_AUTO_DOWNLOAD_UPDATE, enabled).apply()
     }
 }

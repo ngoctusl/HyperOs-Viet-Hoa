@@ -27,10 +27,6 @@ import com.dnt.hyperos4viethoa.shizuku.ShizukuStatus
 import com.dnt.hyperos4viethoa.translate.HyperOsTranslateAccessibilityService
 import com.dnt.hyperos4viethoa.ui.BloatwareAdapter
 import com.dnt.hyperos4viethoa.ui.DictAdapter
-import com.dnt.hyperos4viethoa.updater.InAppUpdater
-import com.dnt.hyperos4viethoa.updater.ReleaseInfo
-import com.dnt.hyperos4viethoa.updater.UpdateCheckResult
-import java.io.File
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -40,8 +36,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dictAdapter: DictAdapter
     private lateinit var bloatAdapter: BloatwareAdapter
     private val bloatItems: MutableList<BloatwareItem> = BloatwareCatalog.getCatalog().toMutableList()
-    private var pendingRelease: ReleaseInfo? = null
-    private var downloadedApkFile: File? = null
 
     private val shizukuListener: (ShizukuStatus) -> Unit = { status ->
         runOnUiThread {
@@ -65,8 +59,6 @@ class MainActivity : AppCompatActivity() {
         setupOverlayTab()
         setupDictionaryTab()
         setupDebloatTab()
-        setupUpdaterUi()
-        checkForUpdates(autoDownload = AppPrefs.isAutoDownloadUpdateEnabled(this), silentIfUpToDate = true)
 
         ShizukuManager.addStatusListener(shizukuListener)
     }
@@ -417,98 +409,4 @@ class MainActivity : AppCompatActivity() {
     private fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
-
-    private fun setupUpdaterUi() {
-        binding.tvUpdateStatus.text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}"
-        binding.switchAutoUpdate.isChecked = AppPrefs.isAutoDownloadUpdateEnabled(this)
-        binding.switchAutoUpdate.setOnCheckedChangeListener { _, isChecked ->
-            AppPrefs.setAutoDownloadUpdateEnabled(this, isChecked)
-        }
-        binding.btnCheckUpdate.setOnClickListener {
-            checkForUpdates(autoDownload = AppPrefs.isAutoDownloadUpdateEnabled(this), silentIfUpToDate = false)
-        }
-        binding.btnInstallUpdate.setOnClickListener {
-            val ready = downloadedApkFile
-            if (ready != null && ready.exists()) {
-                val started = InAppUpdater.installApk(this, ready)
-                if (!started) {
-                    toast("Hãy cấp quyền 'Cài đặt ứng dụng không xác định' cho app rồi bấm Cập nhật ngay lần nữa.")
-                }
-            } else {
-                val rel = pendingRelease
-                if (rel != null) {
-                    startDownloadUpdate(rel)
-                }
-            }
-        }
-    }
-
-    private fun checkForUpdates(autoDownload: Boolean, silentIfUpToDate: Boolean) {
-        lifecycleScope.launch {
-            if (!silentIfUpToDate) {
-                binding.tvUpdateStatus.text = "Đang kiểm tra bản cập nhật mới..."
-            }
-            when (val res = InAppUpdater.checkLatestRelease(this@MainActivity)) {
-                is UpdateCheckResult.UpToDate -> {
-                    binding.tvUpdateStatus.text = "Bạn đang dùng bản mới nhất (v${res.currentVersion})."
-                    binding.btnInstallUpdate.visibility = View.GONE
-                    binding.progressUpdate.visibility = View.GONE
-                    if (!silentIfUpToDate) toast("Đang ở phiên bản mới nhất!")
-                }
-                is UpdateCheckResult.UpdateAvailable -> {
-                    pendingRelease = res.release
-                    if (res.downloadedApk != null) {
-                        downloadedApkFile = res.downloadedApk
-                        binding.tvUpdateStatus.text = "Đã tải sẵn bản mới ${res.release.versionDisplay}. Bấm 'Cập nhật ngay' để cài đặt."
-                        binding.btnInstallUpdate.text = "Cập nhật ngay"
-                        binding.btnInstallUpdate.visibility = View.VISIBLE
-                        binding.progressUpdate.visibility = View.GONE
-                    } else if (autoDownload) {
-                        startDownloadUpdate(res.release)
-                    } else {
-                        binding.tvUpdateStatus.text = "Có bản mới ${res.release.versionDisplay}. Bấm 'Tải & Cập nhật' để nâng cấp."
-                        binding.btnInstallUpdate.text = "Tải & Cập nhật"
-                        binding.btnInstallUpdate.visibility = View.VISIBLE
-                    }
-                }
-                is UpdateCheckResult.Error -> {
-                    if (!silentIfUpToDate) {
-                        binding.tvUpdateStatus.text = res.message
-                    } else {
-                        binding.tvUpdateStatus.text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}"
-                    }
-                }
-            }
-        }
-    }
-
-    private fun startDownloadUpdate(release: ReleaseInfo) {
-        lifecycleScope.launch {
-            binding.tvUpdateStatus.text = "Đang tải ngầm bản mới ${release.versionDisplay}..."
-            binding.progressUpdate.visibility = View.VISIBLE
-            binding.progressUpdate.progress = 0
-            binding.btnInstallUpdate.visibility = View.GONE
-
-            val res = InAppUpdater.downloadApk(this@MainActivity, release) { pct ->
-                runOnUiThread {
-                    binding.progressUpdate.progress = pct
-                    binding.tvUpdateStatus.text = "Đang tải ngầm ${release.versionDisplay} ($pct%)..."
-                }
-            }
-            res.onSuccess { file ->
-                downloadedApkFile = file
-                binding.progressUpdate.visibility = View.GONE
-                binding.tvUpdateStatus.text = "Đã tải xong ${release.versionDisplay}! Bấm 'Cập nhật ngay' để cài đặt."
-                binding.btnInstallUpdate.text = "Cập nhật ngay"
-                binding.btnInstallUpdate.visibility = View.VISIBLE
-                toast("Đã tải xong bản cập nhật ${release.versionDisplay}. Bấm Cập nhật ngay!")
-            }.onFailure { err ->
-                binding.progressUpdate.visibility = View.GONE
-                binding.tvUpdateStatus.text = "Tải bản cập nhật thất bại: ${err.message}"
-                binding.btnInstallUpdate.text = "Thử tải lại"
-                binding.btnInstallUpdate.visibility = View.VISIBLE
-            }
-        }
-    }
-
 }
