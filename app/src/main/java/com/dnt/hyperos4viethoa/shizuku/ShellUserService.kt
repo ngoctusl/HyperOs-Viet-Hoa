@@ -20,8 +20,7 @@ class ShellUserService : IShellService.Stub() {
             if (stderr.isNotBlank() && stdout.isBlank()) {
                 "[exit=$code] $stderr".trim()
             } else if (stderr.isNotBlank()) {
-                "$stdout
-$stderr".trim()
+                "$stdout\n$stderr".trim()
             } else {
                 stdout.trim()
             }

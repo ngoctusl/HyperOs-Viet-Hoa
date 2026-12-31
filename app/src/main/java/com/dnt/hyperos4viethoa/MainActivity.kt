@@ -87,8 +87,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupOverviewTab() {
         binding.tvDeviceSummary.text =
-            "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})
-Ngôn ngữ hiện tại: ${Locale.getDefault().toLanguageTag()}"
+            "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\nNgôn ngữ hiện tại: ${Locale.getDefault().toLanguageTag()}"
 
         binding.btnShizukuAction.setOnClickListener {
             val status = ShizukuManager.getStatus()
@@ -194,8 +193,7 @@ Ngôn ngữ hiện tại: ${Locale.getDefault().toLanguageTag()}"
         })
 
         binding.tvSystemPackagesList.text =
-            "Gói hệ thống HyperOS 4 được theo dõi mặc định (${AppPrefs.DEFAULT_SYSTEM_PACKAGES.size} gói):
-" +
+            "Gói hệ thống HyperOS 4 được theo dõi mặc định (${AppPrefs.DEFAULT_SYSTEM_PACKAGES.size} gói):\n" +
                 AppPrefs.DEFAULT_SYSTEM_PACKAGES.joinToString(", ")
     }
 
@@ -325,7 +323,7 @@ Ngôn ngữ hiện tại: ${Locale.getDefault().toLanguageTag()}"
 
     private fun showImportDictDialog() {
         val etJson = EditText(this).apply {
-            hint = "{"设置": "Cài đặt", "HyperIsland": "Đảo thông minh"}"
+            hint = "{\"设置\": \"Cài đặt\", \"HyperIsland\": \"Đảo thông minh\"}"
             minLines = 4
         }
         AlertDialog.Builder(this)
@@ -384,8 +382,7 @@ Ngôn ngữ hiện tại: ${Locale.getDefault().toLanguageTag()}"
                 val sysLocale = info["locale"].orEmpty()
                 val region = info["region"].orEmpty()
                 binding.tvDeviceSummary.text =
-                    "${Build.MANUFACTURER} ${Build.MODEL} • $osName ($inc)
-Android ${Build.VERSION.RELEASE} • Vùng: $region • Locale: $sysLocale"
+                    "${Build.MANUFACTURER} ${Build.MODEL} • $osName ($inc)\nAndroid ${Build.VERSION.RELEASE} • Vùng: $region • Locale: $sysLocale"
             }
             val installed = ShizukuManager.getInstalledPackages()
             if (installed.isNotEmpty()) {
@@ -406,8 +403,7 @@ Android ${Build.VERSION.RELEASE} • Vùng: $region • Locale: $sysLocale"
 
     private fun appendLog(msg: String) {
         val cur = binding.tvCommandLog.text?.toString().orEmpty()
-        binding.tvCommandLog.text = if (cur.isBlank()) "> $msg" else "$cur
-> $msg"
+        binding.tvCommandLog.text = if (cur.isBlank()) "> $msg" else "$cur\n> $msg"
     }
 
     private fun toast(msg: String) {

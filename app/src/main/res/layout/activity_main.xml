@@ -351,9 +351,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="6dp"
-                            android:text="Kéo Trung tâm điều khiển > Chỉnh sửa > thêm nút 'Việt hoá OS 4' để bật/tắt lớp phủ dịch chỉ bằng 1 chạm.
-
-Nhớ khoá app trong Đa nhiệm, bật Tự khởi chạy và chọn Pin Không hạn chế để HyperOS không tắt dịch vụ Trợ năng."
+                            android:text="Kéo Trung tâm điều khiển > Chỉnh sửa > thêm nút 'Việt hoá OS 4' để bật/tắt lớp phủ dịch chỉ bằng 1 chạm.&#10;&#10;Nhớ khoá app trong Đa nhiệm, bật Tự khởi chạy và chọn Pin Không hạn chế để HyperOS không tắt dịch vụ Trợ năng."
                             android:textColor="@color/text_secondary"
                             android:textSize="13sp" />
 
