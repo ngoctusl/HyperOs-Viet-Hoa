@@ -31,6 +31,7 @@ import com.dnt.hyperos4viethoa.data.BloatwareCatalog
 import com.dnt.hyperos4viethoa.data.BloatwareItem
 import com.dnt.hyperos4viethoa.data.DictionaryRepository
 import com.dnt.hyperos4viethoa.databinding.ActivityMainBinding
+import com.dnt.hyperos4viethoa.theme.DirectThemeInjector
 import com.dnt.hyperos4viethoa.theme.HyperOsThemeBuilder
 import com.dnt.hyperos4viethoa.theme.ThemeBuildResult
 import com.dnt.hyperos4viethoa.theme.ThemeModeOption
@@ -187,8 +188,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnAutoPilot.text = when {
             !notifOk -> "Tự động bước 1: Cấp quyền Thông báo"
             !adbOk -> "Tự động bước 2: Ghép nối Gỡ lỗi không dây (1 lần)"
-            !localeOk -> "Tự động bước 3: Ép Tiếng Việt gốc + Fix FCM"
-            !mtzOk -> "Tự động bước 4: Quét ROM & Tạo Theme gốc (.mtz)"
+            !localeOk -> "Việt Hoá Gốc 1 Chạm (vi-VN + Nạp thẳng Theme)"
+            !mtzOk -> "Việt Hoá Gốc 1 Chạm (Nạp thẳng vào Chủ đề)"
             else -> "✅ Sẵn sàng • Mở Theme Store áp dụng ngay"
         }
     }
@@ -314,29 +315,46 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildNativeThemePackage() {
         binding.btnBuildNativeMtz.isEnabled = false
-        binding.tvMtzBuildResult.text = "Đang quét resources.arsc trên ROM HyperOS 4 của máy bạn..."
+        binding.tvMtzBuildResult.text = "Đang quét resources.arsc trên máy & nạp thẳng vào Chủ đề (Themes)..."
         lifecycleScope.launch {
-            val res = HyperOsThemeBuilder.buildNativeMtz(this@MainActivity, selectedThemeMode())
-            binding.btnBuildNativeMtz.isEnabled = true
-            res.onSuccess { info ->
-                lastBuiltMtz = info
-                val breakdown = info.moduleStats.entries.joinToString("\n") { (pkg, cnt) ->
-                    "  • $pkg: $cnt chuỗi gốc"
+            try {
+                if (LocalAdbManager.isConnected()) {
+                    val injRes = DirectThemeInjector.buildAndInjectOneTap(this@MainActivity, selectedThemeMode())
+                    injRes.onSuccess { info ->
+                        appendLog("Nạp Theme gốc: ok=${info.injectedToThemeManager}, ${info.totalStrings} chuỗi | ${info.diagnosticLog}")
+                        if (info.injectedToThemeManager) {
+                            binding.tvMtzBuildResult.text =
+                                "✅ Đã nạp thẳng \'HyperOS 4 Việt Hoá - DNT\' (${info.totalStrings} chuỗi) vào Chủ đề!\n" +
+                                    "• Lưu dự phòng: ${info.mtzPath}\n" +
+                                    "• Bấm 'Mở Chủ đề (Themes)' → chọn 'HyperOS 4 Việt Hoá - DNT' → Apply."
+                            toast("Đã nạp thẳng Theme Việt hoá vào Chủ đề!")
+                        } else {
+                            binding.tvMtzBuildResult.text =
+                                "⚠️ Chưa ghi trực tiếp được vào .data/ (${info.diagnosticLog}).\n" +
+                                    "• Đã lưu file .mtz (${info.totalStrings} chuỗi) tại: ${info.mtzPath}"
+                            toast("Đã tạo file .mtz tại ${info.mtzPath}")
+                        }
+                    }.onFailure { err ->
+                        binding.tvMtzBuildResult.text = "Lỗi nạp Theme: ${err.message}"
+                        toast("Lỗi: ${err.message}")
+                    }
+                } else {
+                    val res = HyperOsThemeBuilder.buildNativeMtz(this@MainActivity, selectedThemeMode())
+                    res.onSuccess { info ->
+                        lastBuiltMtz = info
+                        binding.tvMtzBuildResult.text =
+                            "✅ Đã tạo file .mtz (${info.sizeKb} KB, ${info.totalStringsMatched} chuỗi)\n" +
+                                "• Lưu tại: ${info.publicDisplayPath}\n" +
+                                "• Kết nối ADB nội bộ để tự nạp thẳng vào app Chủ đề."
+                        toast("Đã tạo file .mtz (${info.sizeKb} KB)!")
+                    }.onFailure { err ->
+                        binding.tvMtzBuildResult.text = "Lỗi tạo gói .mtz: ${err.message}"
+                        toast("Lỗi: ${err.message}")
+                    }
                 }
-                val summary = "✅ Đã tạo Theme Việt hoá gốc thành công (${info.sizeKb} KB)\n" +
-                    "• Tổng chuỗi khớp chính xác từ ROM máy: ${info.totalStringsMatched}\n" +
-                    "• Đã lưu tại: ${info.publicDisplayPath}\n" +
-                    breakdown
-                binding.tvMtzBuildResult.text = summary
-                binding.tvThemeSummaryStatus.text =
-                    "Đã tạo sẵn gói ${info.publicDisplayPath} (${info.totalStringsMatched} chuỗi, ${info.sizeKb} KB)."
-                appendLog("Tạo MTZ gốc: ${info.totalStringsMatched} chuỗi (${info.sizeKb} KB) -> ${info.publicDisplayPath}")
+            } finally {
+                binding.btnBuildNativeMtz.isEnabled = true
                 refreshAutoPilotChecklist()
-                toast("Đã tạo gói Theme Việt hoá gốc (${info.sizeKb} KB)!")
-            }.onFailure { err ->
-                binding.tvMtzBuildResult.text = "Lỗi tạo gói .mtz: ${err.message}"
-                appendLog("Lỗi tạo MTZ: ${err.message}")
-                toast("Lỗi tạo gói Theme: ${err.message}")
             }
         }
     }
@@ -407,34 +425,48 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            if (!isVietnameseLocaleApplied) {
-                binding.btnAutoPilot.isEnabled = false
-                binding.btnAutoPilot.text = "Đang ép Tiếng Việt gốc & Fix FCM..."
-                try {
-                    val res = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
-                    res.onSuccess { out ->
-                        isVietnameseLocaleApplied = true
-                        appendLog("Tự động gốc: $out")
-                        toast("Đã ép vi-VN + Chống Reset + Fix FCM thành công!")
-                        refreshDeviceAndPackages()
-                    }.onFailure { err ->
-                        appendLog("Lỗi ADB: ${err.message}")
-                        toast(err.message ?: "Lỗi kết nối ADB nội bộ")
-                        return@launch
-                    }
-                } finally {
-                    binding.btnAutoPilot.isEnabled = true
-                    refreshAutoPilotChecklist()
+            binding.btnAutoPilot.isEnabled = false
+            try {
+                // Bước A: Ép vi-VN + Fix FCM + Chống Reset qua ADB nội bộ
+                binding.btnAutoPilot.text = "1/2 Đang ép Tiếng Việt gốc (vi-VN) & Fix FCM..."
+                val locRes = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
+                locRes.onSuccess { out ->
+                    isVietnameseLocaleApplied = true
+                    appendLog("ADB vi-VN + FCM: $out")
+                    refreshDeviceAndPackages()
+                }.onFailure { err ->
+                    appendLog("Lỗi ADB: ${err.message}")
+                    toast(err.message ?: "Lỗi kết nối ADB nội bộ")
+                    return@launch
                 }
-            }
 
-            if (lastBuiltMtz == null) {
-                binding.bottomNav.selectedItemId = R.id.nav_theme
-                buildNativeThemePackage()
-                return@launch
+                // Bước B: Quét ROM máy, tạo gói Theme gốc & nạp thẳng vào Chủ đề (Themes) qua ADB!
+                binding.btnAutoPilot.text = "2/2 Đang quét ROM & nạp thẳng Theme Việt hoá..."
+                val injRes = DirectThemeInjector.buildAndInjectOneTap(this@MainActivity, selectedThemeMode())
+                injRes.onSuccess { info ->
+                    appendLog("Nạp Theme gốc: ok=${info.injectedToThemeManager}, ${info.totalStrings} chuỗi | ${info.diagnosticLog}")
+                    if (info.injectedToThemeManager) {
+                        binding.tvThemeSummaryStatus.text =
+                            "✅ Đã nạp thẳng Theme 'HyperOS 4 Việt Hoá - DNT' (${info.totalStrings} chuỗi) vào Chủ đề!"
+                        binding.tvMtzBuildResult.text =
+                            "✅ Nạp trực tiếp thành công (${info.totalStrings} chuỗi)!\nMở Chủ đề → Cá nhân → Themes → chọn 'HyperOS 4 Việt Hoá - DNT' → Apply."
+                        toast("Xong! Đã nạp thẳng 'HyperOS 4 Việt Hoá - DNT' vào app Chủ đề — bấm Apply là xong!")
+                        openXiaomiThemeStore()
+                    } else {
+                        binding.tvThemeSummaryStatus.text =
+                            "Đã tạo ${info.mtzPath} (${info.totalStrings} chuỗi). Chi tiết: ${info.diagnosticLog}"
+                        binding.tvMtzBuildResult.text =
+                            "⚠️ HyperOS 4 chặn ghi trực tiếp .data/ (${info.diagnosticLog}). File .mtz đã lưu tại ${info.mtzPath}."
+                        toast("HyperOS 4 chặn ghi trực tiếp .data/ — xem Nhật ký để xử lý!")
+                    }
+                }.onFailure { err ->
+                    appendLog("Lỗi nạp Theme: ${err.message}")
+                    toast("Lỗi nạp Theme: ${err.message}")
+                }
+            } finally {
+                binding.btnAutoPilot.isEnabled = true
+                refreshAutoPilotChecklist()
             }
-
-            openXiaomiThemeStore()
         }
     }
 
