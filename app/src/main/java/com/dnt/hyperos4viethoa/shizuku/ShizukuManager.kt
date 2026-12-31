@@ -165,7 +165,7 @@ object ShizukuManager {
             "settings put system locale_preferences vi-VN",
             "setprop persist.sys.locale vi-VN 2>/dev/null || true",
             "pm grant ${BuildConfig.APPLICATION_ID} android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true",
-            "echo \"system_locales=\$(settings get system system_locales)\""
+            "echo "system_locales=\$(settings get system system_locales)""
         ).joinToString(" && ")
         return runShell(cmds)
     }
@@ -175,7 +175,7 @@ object ShizukuManager {
             "settings put system system_locales $localeTag",
             "settings put system locale_preferences $localeTag",
             "setprop persist.sys.locale $localeTag 2>/dev/null || true",
-            "echo \"system_locales=\$(settings get system system_locales)\""
+            "echo "system_locales=\$(settings get system system_locales)""
         ).joinToString(" && ")
         return runShell(cmds)
     }
@@ -183,10 +183,10 @@ object ShizukuManager {
     suspend fun getDeviceHyperOsInfo(): Map<String, String> {
         val info = LinkedHashMap<String, String>()
         val res = runShell(
-            "echo \"os=\$(getprop ro.mi.os.version.name)\";" +
-                "echo \"inc=\$(getprop ro.build.version.incremental)\";" +
-                "echo \"locale=\$(settings get system system_locales)\";" +
-                "echo \"region=\$(getprop ro.miui.region)\""
+            "echo "os=\$(getprop ro.mi.os.version.name)";" +
+                "echo "inc=\$(getprop ro.build.version.incremental)";" +
+                "echo "locale=\$(settings get system system_locales)";" +
+                "echo "region=\$(getprop ro.miui.region)""
         )
         res.getOrNull()?.lines()?.forEach { line ->
             val idx = line.indexOf('=')
