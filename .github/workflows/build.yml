@@ -50,17 +50,17 @@ jobs:
       - name: Prepare APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/HyperOS4-VietHoa-DNT-v1.0.1.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/HyperOS4-VietHoa-DNT-v1.0.3.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          tag_name: v1.0.1-${{ github.run_number }}
-          name: HyperOS 4 Việt Hoá - DNT v1.0.1 (Build #${{ github.run_number }})
-          files: dist/HyperOS4-VietHoa-DNT-v1.0.1.apk
+          tag_name: v1.0.3-${{ github.run_number }}
+          name: HyperOS 4 Việt Hoá - DNT v1.0.3 (Build #${{ github.run_number }})
+          files: dist/HyperOS4-VietHoa-DNT-v1.0.3.apk
           body: |
-            Bản build tự động **HyperOS 4 Việt Hoá - DNT v1.0.1 (Không Root)**:
+            Bản build tự động **HyperOS 4 Việt Hoá - DNT v1.0.3 (Không Root)**:
             - Sửa lỗi Gradle CI trên AGP 8.7.3 & bỏ tuỳ chọn deprecated
             - Ép ngôn ngữ hệ thống `vi-VN` qua Shizuku (UserService AIDL)
             - Lớp phủ dịch trực tiếp giao diện hệ thống HyperOS 4 bằng từ điển Offline chuẩn
