@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HyperOS 4 Việt Hoá</string>
+    <string name="accessibility_service_label">HyperOS 4 Việt Hoá (Lớp phủ Offline)</string>
+    <string name="accessibility_service_desc">Đọc chữ tiếng Trung/Anh trên Cài đặt, Trung tâm điều khiển, Bảo mật của HyperOS 4 và phủ nhãn Tiếng Việt từ từ điển offline ngay trên màn hình (chạm xuyên 100%, không cần Root, không gửi dữ liệu ra mạng).</string>
+    <string name="tile_label">Việt hoá OS 4</string>
+</resources>

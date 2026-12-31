@@ -1,0 +1,66 @@
+name: Build HyperOS 4 Viet Hoa APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+          cache-read-only: false
+
+      - name: Ensure release keystore exists
+        run: |
+          if [ ! -f "hyperos4_viethoa_dnt.jks" ]; then
+            keytool -genkeypair -v \
+              -keystore hyperos4_viethoa_dnt.jks \
+              -keyalg RSA -keysize 2048 -validity 9125 \
+              -alias hyperos4_dnt \
+              -storepass dnt_hyperos4_2026 \
+              -keypass dnt_hyperos4_2026 \
+              -dname "CN=DNT Tools, OU=Mobile, O=DNT, L=Son La, ST=Son La, C=VN"
+            cat <<EOF > key.properties
+          storeFile=hyperos4_viethoa_dnt.jks
+          storePassword=dnt_hyperos4_2026
+          keyAlias=hyperos4_dnt
+          keyPassword=dnt_hyperos4_2026
+          EOF
+          fi
+
+      - name: Build Release APK (Turbo)
+        run: gradle assembleRelease -x lintVitalRelease -x lint
+
+      - name: Prepare APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/HyperOS4-VietHoa-DNT-v1.0.0.apk
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: v1.0.0-${{ github.run_number }}
+          name: HyperOS 4 Việt Hoá - DNT v1.0.0 (Build #${{ github.run_number }})
+          files: dist/HyperOS4-VietHoa-DNT-v1.0.0.apk
+          body: |
+            Bản build tự động **HyperOS 4 Việt Hoá - DNT (Không Root)**:
+            - Ép ngôn ngữ hệ thống `vi-VN` qua Shizuku (UserService AIDL)
+            - Lớp phủ dịch trực tiếp giao diện hệ thống HyperOS 4 bằng từ điển Offline chuẩn (700+ mục)
+            - Dọn app rác China ROM an toàn (hỗ trợ khôi phục 1 chạm)

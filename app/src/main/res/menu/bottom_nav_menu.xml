@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_overview"
+        android:icon="@drawable/ic_nav_home"
+        android:title="Tổng quan" />
+    <item
+        android:id="@+id/nav_overlay"
+        android:icon="@drawable/ic_translate_tile"
+        android:title="Dịch phủ" />
+    <item
+        android:id="@+id/nav_dictionary"
+        android:icon="@drawable/ic_nav_dict"
+        android:title="Từ điển" />
+    <item
+        android:id="@+id/nav_debloat"
+        android:icon="@drawable/ic_nav_clean"
+        android:title="Dọn China" />
+</menu>

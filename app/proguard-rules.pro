@@ -1,0 +1,3 @@
+-keep class com.dnt.hyperos4viethoa.shizuku.ShellUserService { *; }
+-keep class com.dnt.hyperos4viethoa.IShellService { *; }
+-keep class com.dnt.hyperos4viethoa.IShellService$** { *; }

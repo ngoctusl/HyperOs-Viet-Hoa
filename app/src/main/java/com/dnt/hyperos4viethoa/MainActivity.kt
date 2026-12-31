@@ -1,0 +1,416 @@
+package com.dnt.hyperos4viethoa
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.View
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.dnt.hyperos4viethoa.data.AppPrefs
+import com.dnt.hyperos4viethoa.data.BloatwareCatalog
+import com.dnt.hyperos4viethoa.data.BloatwareItem
+import com.dnt.hyperos4viethoa.data.DictionaryRepository
+import com.dnt.hyperos4viethoa.databinding.ActivityMainBinding
+import com.dnt.hyperos4viethoa.shizuku.ShizukuManager
+import com.dnt.hyperos4viethoa.shizuku.ShizukuStatus
+import com.dnt.hyperos4viethoa.translate.HyperOsTranslateAccessibilityService
+import com.dnt.hyperos4viethoa.ui.BloatwareAdapter
+import com.dnt.hyperos4viethoa.ui.DictAdapter
+import kotlinx.coroutines.launch
+import java.util.Locale
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var dictAdapter: DictAdapter
+    private lateinit var bloatAdapter: BloatwareAdapter
+    private val bloatItems: MutableList<BloatwareItem> = BloatwareCatalog.getCatalog().toMutableList()
+
+    private val shizukuListener: (ShizukuStatus) -> Unit = { status ->
+        runOnUiThread {
+            updateShizukuUi(status)
+            if (status == ShizukuStatus.READY) {
+                refreshDeviceAndPackages()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        DictionaryRepository.ensureLoaded(this)
+        ShizukuManager.init()
+
+        setupBottomNav()
+        setupOverviewTab()
+        setupOverlayTab()
+        setupDictionaryTab()
+        setupDebloatTab()
+
+        ShizukuManager.addStatusListener(shizukuListener)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateAccessibilityUi()
+        updateShizukuUi(ShizukuManager.getStatus())
+    }
+
+    override fun onDestroy() {
+        ShizukuManager.removeStatusListener(shizukuListener)
+        super.onDestroy()
+    }
+
+    private fun setupBottomNav() {
+        binding.bottomNav.setOnItemSelectedListener { item ->
+            binding.tabOverview.visibility = if (item.itemId == R.id.nav_overview) View.VISIBLE else View.GONE
+            binding.tabOverlay.visibility = if (item.itemId == R.id.nav_overlay) View.VISIBLE else View.GONE
+            binding.tabDictionary.visibility = if (item.itemId == R.id.nav_dictionary) View.VISIBLE else View.GONE
+            binding.tabDebloat.visibility = if (item.itemId == R.id.nav_debloat) View.VISIBLE else View.GONE
+            true
+        }
+        binding.bottomNav.selectedItemId = R.id.nav_overview
+    }
+
+    private fun setupOverviewTab() {
+        binding.tvDeviceSummary.text =
+            "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})
+Ngôn ngữ hiện tại: ${Locale.getDefault().toLanguageTag()}"
+
+        binding.btnShizukuAction.setOnClickListener {
+            val status = ShizukuManager.getStatus()
+            if (status == ShizukuStatus.NOT_RUNNING) {
+                val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                if (launch != null) {
+                    startActivity(launch)
+                } else {
+                    toast("Chưa cài Shizuku. Hãy cài Shizuku và bật Gỡ lỗi không dây trước.")
+                }
+            } else {
+                ShizukuManager.requestPermissionOrBind()
+            }
+        }
+
+        binding.btnApplyViLocale.setOnClickListener {
+            lifecycleScope.launch {
+                appendLog("Đang ép system_locales = vi-VN qua Shizuku...")
+                val res = ShizukuManager.applyVietnameseLocale()
+                res.onSuccess { out ->
+                    appendLog("Thành công: $out")
+                    toast("Đã ép Tiếng Việt (vi-VN)! Hãy khởi động lại máy hoặc mở lại các app để áp dụng.")
+                    refreshDeviceAndPackages()
+                }.onFailure { err ->
+                    appendLog("Lỗi: ${err.message}")
+                    toast(err.message ?: "Không thể chạy lệnh Shizuku")
+                }
+            }
+        }
+
+        binding.btnRestoreEnLocale.setOnClickListener {
+            lifecycleScope.launch {
+                val res = ShizukuManager.restoreLocale("en-US")
+                res.onSuccess { out ->
+                    appendLog("Khôi phục en-US: $out")
+                    toast("Đã chuyển lại tiếng Anh (en-US).")
+                    refreshDeviceAndPackages()
+                }.onFailure { err ->
+                    toast(err.message ?: "Lỗi Shizuku")
+                }
+            }
+        }
+
+        binding.btnOpenAccessibility.setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            } catch (_: Exception) {
+                toast("Vào Cài đặt > Cài đặt bổ sung > Trợ năng > Ứng dụng đã tải xuống để bật.")
+            }
+        }
+
+        binding.btnOpenDevOptions.setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
+        }
+    }
+
+    private fun setupOverlayTab() {
+        binding.switchOverlayMaster.isChecked = AppPrefs.isOverlayEnabled(this)
+        binding.switchOverlayMaster.setOnCheckedChangeListener { _, isChecked ->
+            AppPrefs.setOverlayEnabled(this, isChecked)
+            HyperOsTranslateAccessibilityService.refreshNow()
+        }
+
+        binding.switchAllApps.isChecked = AppPrefs.isTranslateAllApps(this)
+        binding.switchAllApps.setOnCheckedChangeListener { _, isChecked ->
+            AppPrefs.setTranslateAllApps(this, isChecked)
+            HyperOsTranslateAccessibilityService.refreshNow()
+        }
+
+        when (AppPrefs.getTranslateMode(this)) {
+            0 -> binding.rbModeBoth.isChecked = true
+            1 -> binding.rbModeCnOnly.isChecked = true
+            2 -> binding.rbModeEnOnly.isChecked = true
+        }
+        binding.rgTranslateMode.setOnCheckedChangeListener { _, checkedId ->
+            val mode = when (checkedId) {
+                R.id.rbModeCnOnly -> 1
+                R.id.rbModeEnOnly -> 2
+                else -> 0
+            }
+            AppPrefs.setTranslateMode(this, mode)
+            HyperOsTranslateAccessibilityService.refreshNow()
+        }
+
+        val currentAlpha = AppPrefs.getOverlayAlpha(this)
+        binding.seekOverlayAlpha.progress = (currentAlpha - 190).coerceIn(0, 65)
+        binding.tvAlphaValue.text = "Độ đục nền nhãn dịch: ${(currentAlpha * 100) / 255}%"
+        binding.seekOverlayAlpha.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                val alpha = 190 + progress
+                binding.tvAlphaValue.text = "Độ đục nền nhãn dịch: ${(alpha * 100) / 255}%"
+                AppPrefs.setOverlayAlpha(this@MainActivity, alpha)
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                HyperOsTranslateAccessibilityService.refreshNow()
+            }
+        })
+
+        binding.tvSystemPackagesList.text =
+            "Gói hệ thống HyperOS 4 được theo dõi mặc định (${AppPrefs.DEFAULT_SYSTEM_PACKAGES.size} gói):
+" +
+                AppPrefs.DEFAULT_SYSTEM_PACKAGES.joinToString(", ")
+    }
+
+    private fun setupDictionaryTab() {
+        dictAdapter = DictAdapter { entry ->
+            DictionaryRepository.removeCustomEntry(this, entry.source)
+            refreshDictList()
+            toast("Đã xoá mục tuỳ chỉnh: ${entry.source}")
+        }
+        binding.rvDictionary.layoutManager = LinearLayoutManager(this)
+        binding.rvDictionary.adapter = dictAdapter
+
+        binding.etSearchDict.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                refreshDictList()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        binding.btnAddDictEntry.setOnClickListener { showAddDictDialog() }
+        binding.btnExportDict.setOnClickListener {
+            val json = DictionaryRepository.exportCustomJson(this)
+            val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("hyperos4_custom_dict", json))
+            toast("Đã sao chép JSON từ điển tuỳ chỉnh vào bộ nhớ tạm!")
+        }
+        binding.btnImportDict.setOnClickListener { showImportDictDialog() }
+
+        refreshDictList()
+    }
+
+    private fun setupDebloatTab() {
+        bloatAdapter = BloatwareAdapter(
+            onToggleSelect = { _, _ -> updateDebloatButtonText() },
+            onRestoreClick = { item ->
+                lifecycleScope.launch {
+                    val res = ShizukuManager.restorePackage(item.packageName)
+                    res.onSuccess { out ->
+                        appendLog("Khôi phục ${item.packageName}: $out")
+                        toast("Đã khôi phục ${item.title}")
+                        refreshDeviceAndPackages()
+                    }.onFailure { err ->
+                        toast(err.message ?: "Lỗi Shizuku")
+                    }
+                }
+            }
+        )
+        binding.rvBloatware.layoutManager = LinearLayoutManager(this)
+        binding.rvBloatware.adapter = bloatAdapter
+        bloatAdapter.submitList(bloatItems)
+
+        binding.btnSelectSafeBloat.setOnClickListener {
+            bloatItems.forEach { it.isSelected = it.isInstalled && it.safetyLevel == "Rất an toàn" }
+            bloatAdapter.notifyDataSetChanged()
+            updateDebloatButtonText()
+        }
+
+        binding.btnScanBloat.setOnClickListener {
+            refreshDeviceAndPackages()
+        }
+
+        binding.btnRemoveSelectedBloat.setOnClickListener {
+            val targets = bloatItems.filter { it.isSelected && it.isInstalled }
+            if (targets.isEmpty()) {
+                toast("Chưa chọn gói rác nào đang cài trên máy.")
+                return@setOnClickListener
+            }
+            AlertDialog.Builder(this)
+                .setTitle("Gỡ ${targets.size} app rác China?")
+                .setMessage("Thao tác dùng lệnh pm uninstall -k --user 0 (chỉ ẩn cho người dùng hiện tại, an toàn tuyệt đối và có thể khôi phục 1 chạm bất cứ lúc nào).")
+                .setPositiveButton("Gỡ ngay") { _, _ ->
+                    lifecycleScope.launch {
+                        var ok = 0
+                        for (item in targets) {
+                            val r = ShizukuManager.uninstallForUser0(item.packageName)
+                            val out = r.getOrNull() ?: r.exceptionOrNull()?.message ?: ""
+                            appendLog("Gỡ ${item.packageName}: $out")
+                            if (out.contains("Success", ignoreCase = true)) {
+                                ok++
+                                item.isSelected = false
+                            }
+                        }
+                        toast("Đã gỡ thành công $ok/${targets.size} gói!")
+                        refreshDeviceAndPackages()
+                    }
+                }
+                .setNegativeButton("Huỷ", null)
+                .show()
+        }
+    }
+
+    private fun refreshDictList() {
+        val q = binding.etSearchDict.text?.toString() ?: ""
+        val list = DictionaryRepository.getAllEntries(this, q)
+        dictAdapter.submitList(list)
+        binding.tvDictStats.text =
+            "Tổng từ điển Offline: ${DictionaryRepository.totalCount(this)} mục (Tuỳ chỉnh: ${DictionaryRepository.customCount(this)})"
+    }
+
+    private fun showAddDictDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+        }
+        val etSrc = EditText(this).apply { hint = "Chữ gốc (Tiếng Trung hoặc Tiếng Anh)" }
+        val etDst = EditText(this).apply { hint = "Nghĩa Tiếng Việt hiển thị" }
+        layout.addView(etSrc)
+        layout.addView(etDst)
+
+        AlertDialog.Builder(this)
+            .setTitle("Thêm từ điển HyperOS 4")
+            .setView(layout)
+            .setPositiveButton("Lưu") { _, _ ->
+                val s = etSrc.text.toString().trim()
+                val d = etDst.text.toString().trim()
+                if (s.isNotEmpty() && d.isNotEmpty()) {
+                    DictionaryRepository.putCustomEntry(this, s, d)
+                    refreshDictList()
+                    HyperOsTranslateAccessibilityService.refreshNow()
+                    toast("Đã thêm: $s → $d")
+                }
+            }
+            .setNegativeButton("Huỷ", null)
+            .show()
+    }
+
+    private fun showImportDictDialog() {
+        val etJson = EditText(this).apply {
+            hint = "{"设置": "Cài đặt", "HyperIsland": "Đảo thông minh"}"
+            minLines = 4
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Nhập JSON từ điển tuỳ chỉnh")
+            .setView(etJson)
+            .setPositiveButton("Nhập") { _, _ ->
+                try {
+                    val count = DictionaryRepository.importCustomJson(this, etJson.text.toString())
+                    refreshDictList()
+                    HyperOsTranslateAccessibilityService.refreshNow()
+                    toast("Đã nhập thành công $count mục!")
+                } catch (e: Exception) {
+                    toast("JSON không hợp lệ: ${e.message}")
+                }
+            }
+            .setNegativeButton("Huỷ", null)
+            .show()
+    }
+
+    private fun updateShizukuUi(status: ShizukuStatus) {
+        when (status) {
+            ShizukuStatus.NOT_RUNNING -> {
+                binding.tvShizukuStatus.text = "Chưa chạy • Hãy mở Shizuku & bật Gỡ lỗi không dây"
+                binding.btnShizukuAction.text = "Mở Shizuku"
+            }
+            ShizukuStatus.NO_PERMISSION -> {
+                binding.tvShizukuStatus.text = "Shizuku đang chạy • Cần cấp quyền cho app"
+                binding.btnShizukuAction.text = "Cấp quyền Shizuku"
+            }
+            ShizukuStatus.CONNECTING -> {
+                binding.tvShizukuStatus.text = "Đang kết nối cầu nối Shell Shizuku..."
+                binding.btnShizukuAction.text = "Kết nối lại"
+            }
+            ShizukuStatus.READY -> {
+                binding.tvShizukuStatus.text = "Sẵn sàng (Quyền ADB Shell UID 2000)"
+                binding.btnShizukuAction.text = "Đã kết nối"
+            }
+        }
+    }
+
+    private fun updateAccessibilityUi() {
+        val running = HyperOsTranslateAccessibilityService.isRunning()
+        binding.tvAccessibilityStatus.text = if (running) {
+            "Đang hoạt động • Sẵn sàng dịch phủ giao diện HyperOS 4"
+        } else {
+            "Chưa bật • Nhấn nút bên dưới để cấp quyền Trợ năng"
+        }
+    }
+
+    private fun refreshDeviceAndPackages() {
+        lifecycleScope.launch {
+            val info = ShizukuManager.getDeviceHyperOsInfo()
+            if (info.isNotEmpty()) {
+                val osName = info["os"].orEmpty().ifBlank { "HyperOS" }
+                val inc = info["inc"].orEmpty()
+                val sysLocale = info["locale"].orEmpty()
+                val region = info["region"].orEmpty()
+                binding.tvDeviceSummary.text =
+                    "${Build.MANUFACTURER} ${Build.MODEL} • $osName ($inc)
+Android ${Build.VERSION.RELEASE} • Vùng: $region • Locale: $sysLocale"
+            }
+            val installed = ShizukuManager.getInstalledPackages()
+            if (installed.isNotEmpty()) {
+                bloatItems.forEach { item ->
+                    item.isInstalled = installed.contains(item.packageName)
+                    if (!item.isInstalled) item.isSelected = false
+                }
+                bloatAdapter.notifyDataSetChanged()
+                updateDebloatButtonText()
+            }
+        }
+    }
+
+    private fun updateDebloatButtonText() {
+        val count = bloatItems.count { it.isSelected && it.isInstalled }
+        binding.btnRemoveSelectedBloat.text = "Gỡ đã chọn ($count)"
+    }
+
+    private fun appendLog(msg: String) {
+        val cur = binding.tvCommandLog.text?.toString().orEmpty()
+        binding.tvCommandLog.text = if (cur.isBlank()) "> $msg" else "$cur
+> $msg"
+    }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+}
