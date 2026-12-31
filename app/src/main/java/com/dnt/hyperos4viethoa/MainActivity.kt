@@ -410,17 +410,21 @@ class MainActivity : AppCompatActivity() {
             if (!isVietnameseLocaleApplied) {
                 binding.btnAutoPilot.isEnabled = false
                 binding.btnAutoPilot.text = "Đang ép Tiếng Việt gốc & Fix FCM..."
-                val res = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
-                binding.btnAutoPilot.isEnabled = true
-                res.onSuccess { out ->
-                    isVietnameseLocaleApplied = true
-                    appendLog("Tự động gốc: $out")
-                    refreshDeviceAndPackages()
+                try {
+                    val res = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
+                    res.onSuccess { out ->
+                        isVietnameseLocaleApplied = true
+                        appendLog("Tự động gốc: $out")
+                        toast("Đã ép vi-VN + Chống Reset + Fix FCM thành công!")
+                        refreshDeviceAndPackages()
+                    }.onFailure { err ->
+                        appendLog("Lỗi ADB: ${err.message}")
+                        toast(err.message ?: "Lỗi kết nối ADB nội bộ")
+                        return@launch
+                    }
+                } finally {
+                    binding.btnAutoPilot.isEnabled = true
                     refreshAutoPilotChecklist()
-                }.onFailure { err ->
-                    toast(err.message ?: "Lỗi kết nối ADB nội bộ")
-                    refreshAutoPilotChecklist()
-                    return@launch
                 }
             }
 

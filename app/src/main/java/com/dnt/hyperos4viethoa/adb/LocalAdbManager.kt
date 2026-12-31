@@ -11,9 +11,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.IOException
-import java.io.ByteArrayOutputStream
+import java.io.BufferedReader
 import java.io.File
+import java.io.IOException
+import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -23,6 +24,8 @@ import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 enum class AdbStatus {
     DISCONNECTED,
@@ -62,6 +65,8 @@ class LocalAdbConnection(private val appContext: Context) : AbsAdbConnectionMana
 }
 
 object LocalAdbManager {
+    private const val SENTINEL = "__DNT_SHELL_END_9482__"
+
     @Volatile
     private var conn: LocalAdbConnection? = null
 
@@ -70,6 +75,7 @@ object LocalAdbManager {
 
     private val listeners = CopyOnWriteArrayList<(AdbStatus) -> Unit>()
     private val shellMutex = Mutex()
+    private val watchdog = Executors.newSingleThreadScheduledExecutor()
 
     private fun getOrCreate(context: Context): LocalAdbConnection {
         val existing = conn
@@ -115,7 +121,7 @@ object LocalAdbManager {
                 setStatus(AdbStatus.PAIRING)
                 val cleanCode = code.trim()
                 val mgr = getOrCreate(context)
-                var ok = try {
+                val ok = try {
                     mgr.pair(host, port, cleanCode)
                 } catch (firstErr: Throwable) {
                     if (host != "127.0.0.1") {
@@ -137,7 +143,7 @@ object LocalAdbManager {
             }
         }
 
-    suspend fun autoConnect(context: Context, timeoutMs: Long = 8000L): Result<Boolean> =
+    suspend fun autoConnect(context: Context, timeoutMs: Long = 6000L): Result<Boolean> =
         withContext(Dispatchers.IO) {
             try {
                 val c = getOrCreate(context)
@@ -161,6 +167,11 @@ object LocalAdbManager {
             }
         }
 
+    /**
+     * Executes a shell command via libadb-android interactive "shell:" stream
+     * using an explicit sentinel marker + 7-second watchdog timeout so it NEVER
+     * hangs and NEVER fails on libadb-android's "Stream closed." EOF quirk.
+     */
     suspend fun runShell(context: Context, command: String): Result<String> =
         withContext(Dispatchers.IO) {
             shellMutex.withLock {
@@ -172,7 +183,7 @@ object LocalAdbManager {
                             if (attempt == 1) {
                                 try { c.disconnect() } catch (_: Throwable) {}
                             }
-                            val reconn = c.autoConnect(context.applicationContext, 6000L)
+                            val reconn = c.autoConnect(context.applicationContext, 5000L)
                             if (!reconn || !c.isConnected) {
                                 setStatus(AdbStatus.DISCONNECTED)
                                 return@withLock Result.failure(
@@ -182,34 +193,54 @@ object LocalAdbManager {
                             setStatus(AdbStatus.READY)
                         }
 
-                        val stream = c.openStream("shell:$command")
-                        val out = ByteArrayOutputStream()
+                        val stream = c.openStream("shell:")
+                        @Volatile var timedOut = false
+                        val killer = watchdog.schedule({
+                            timedOut = true
+                            try { stream.close() } catch (_: Throwable) {}
+                        }, 7, TimeUnit.SECONDS)
+
+                        val sb = StringBuilder()
+                        var sawSentinel = false
                         try {
-                            val input = stream.openInputStream()
-                            val buf = ByteArray(4096)
+                            val outStream = stream.openOutputStream()
+                            val payload = "($command); echo $SENTINEL\nexit\n"
+                            outStream.write(payload.toByteArray(StandardCharsets.UTF_8))
+                            outStream.flush()
+
+                            val reader = BufferedReader(InputStreamReader(stream.openInputStream(), StandardCharsets.UTF_8))
                             while (true) {
-                                val read = try {
-                                    input.read(buf)
+                                val line = try {
+                                    reader.readLine()
                                 } catch (ioe: IOException) {
-                                    val msg = ioe.message.orEmpty()
-                                    if (stream.isClosed || msg.contains("closed", ignoreCase = true) || msg.contains("EOF", ignoreCase = true)) {
-                                        // Normal EOF in libadb-android when remote shell command completes
-                                        -1
-                                    } else {
-                                        throw ioe
-                                    }
+                                    if (timedOut) throw IOException("ADB shell timeout (7s)")
+                                    // Normal EOF when adbd closes the shell stream
+                                    null
                                 }
-                                if (read <= 0) break
-                                out.write(buf, 0, read)
+                                if (line == null) break
+                                // Skip echoed command line that contains "echo __DNT_SHELL_END..."
+                                if (line.trim() == SENTINEL) {
+                                    sawSentinel = true
+                                    break
+                                }
+                                if (line.contains("echo $SENTINEL")) continue
+                                if (sb.isNotEmpty()) sb.append('\n')
+                                sb.append(line)
                             }
                         } finally {
+                            killer.cancel(false)
                             try { stream.close() } catch (_: Throwable) {}
                         }
-                        return@withLock Result.success(out.toString(StandardCharsets.UTF_8.name()).trim())
+
+                        if (timedOut && !sawSentinel) {
+                            throw IOException("Hết thời gian chờ lệnh ADB (7s)")
+                        }
+                        return@withLock Result.success(sb.toString().trim())
                     } catch (t: Throwable) {
                         lastError = t
                     }
                 }
+                setStatus(AdbStatus.DISCONNECTED)
                 Result.failure(IllegalStateException("${lastError?.javaClass?.simpleName}: ${lastError?.message}"))
             }
         }
@@ -221,7 +252,7 @@ object LocalAdbManager {
             "setprop persist.sys.locale vi-VN 2>/dev/null || true",
             "pm grant ${BuildConfig.APPLICATION_ID} android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true",
             "echo \"system_locales=\$(settings get system system_locales)\""
-        ).joinToString(" && ")
+        ).joinToString("; ")
         return runShell(context, cmd)
     }
 
@@ -231,7 +262,7 @@ object LocalAdbManager {
             "settings put system locale_preferences $localeTag",
             "setprop persist.sys.locale $localeTag 2>/dev/null || true",
             "echo \"system_locales=\$(settings get system system_locales)\""
-        ).joinToString(" && ")
+        ).joinToString("; ")
         return runShell(context, cmd)
     }
 
@@ -242,7 +273,7 @@ object LocalAdbManager {
             "cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true",
             "dumpsys deviceidle whitelist +${BuildConfig.APPLICATION_ID} 2>/dev/null || true",
             "echo THEME_ANTIRESET_OK"
-        ).joinToString(" && ")
+        ).joinToString("; ")
         return runShell(context, cmd)
     }
 
@@ -252,16 +283,23 @@ object LocalAdbManager {
             "cmd appops set com.google.android.gms RUN_IN_BACKGROUND allow 2>/dev/null || true",
             "cmd appops set com.google.android.gms RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true",
             "echo FCM_FIX_OK"
-        ).joinToString(" && ")
+        ).joinToString("; ")
         return runShell(context, cmd)
     }
 
     suspend fun runFullAutoLocalization(context: Context): Result<String> {
-        val r1 = applyVietnameseLocale(context)
-        if (r1.isFailure) return r1
-        val r2 = applyThemeAntiReset(context)
-        val r3 = applyFcmNotificationFix(context)
-        return Result.success(listOfNotNull(r1.getOrNull(), r2.getOrNull(), r3.getOrNull()).joinToString(" | "))
+        val combined = listOf(
+            "settings put system system_locales vi-VN",
+            "settings put system locale_preferences vi-VN",
+            "setprop persist.sys.locale vi-VN 2>/dev/null || true",
+            "cmd jobscheduler cancel com.android.thememanager 2>/dev/null || true",
+            "cmd appops set com.android.thememanager RUN_IN_BACKGROUND ignore 2>/dev/null || true",
+            "cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true",
+            "dumpsys deviceidle whitelist +com.google.android.gms 2>/dev/null || true",
+            "dumpsys deviceidle whitelist +${BuildConfig.APPLICATION_ID} 2>/dev/null || true",
+            "echo \"LOCALE=\$(settings get system system_locales)\""
+        ).joinToString("; ")
+        return runShell(context, combined)
     }
 
     suspend fun getDeviceHyperOsInfo(context: Context): Map<String, String> {
