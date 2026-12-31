@@ -49,7 +49,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var dictAdapter: DictAdapter
     private lateinit var bloatAdapter: BloatwareAdapter
 
-    private val bloatItems: MutableList<BloatwareItem> = BloatwareCatalog.defaultItems().toMutableList()
+    private val bloatItems: MutableList<BloatwareItem> = BloatwareCatalog.getCatalog().toMutableList()
     private var pendingRelease: ReleaseInfo? = null
     private var downloadedApkFile: File? = null
     private var lastBuiltMtz: ThemeBuildResult? = null
@@ -457,7 +457,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val svcIntent = Intent(this, AdbPairingService::class.java).apply {
-            action = AdbPairingService.ACTION_START_PAIRING
+            action = AdbPairingService.ACTION_START
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -490,8 +490,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 8)
         }
-        val detectedPort = AdbPairingService.lastDetectedPort
-        val detectedHost = AdbPairingService.lastDetectedHost ?: "127.0.0.1"
+        val detectedPort = AdbPairingService.discoveredPort
+        val detectedHost = AdbPairingService.discoveredHost
         val etPort = EditText(this).apply {
             hint = "Cổng ghép nối (5 số, VD: 37123)"
             inputType = InputType.TYPE_CLASS_NUMBER
