@@ -9,14 +9,8 @@ import com.dnt.hyperos4viethoa.data.AppPrefs
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.bouncycastle.asn1.x500.X500Name
-import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
-import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
-import org.bouncycastle.jce.provider.BouncyCastleProvider
-import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.math.BigInteger
 import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -25,7 +19,6 @@ import java.security.SecureRandom
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.spec.PKCS8EncodedKeySpec
-import java.util.Date
 import java.util.concurrent.CopyOnWriteArrayList
 
 enum class AdbStatus {
@@ -50,25 +43,11 @@ class LocalAdbConnection(private val appContext: Context) : AbsAdbConnectionMana
             val cf = CertificateFactory.getInstance("X.509")
             cert = certFile.inputStream().use { cf.generateCertificate(it) }
         } else {
-            val bcProvider = BouncyCastleProvider()
             val kpg = KeyPairGenerator.getInstance("RSA")
             kpg.initialize(2048, SecureRandom())
             val kp = kpg.generateKeyPair()
             privKey = kp.private
-
-            val now = Date()
-            val expiry = Date(now.time + 1000L * 60 * 60 * 24 * 365 * 25)
-            val issuer = X500Name("CN=HyperOS4VietHoaDNT")
-            val serial = BigInteger(64, SecureRandom())
-            val builder = JcaX509v3CertificateBuilder(issuer, serial, now, expiry, issuer, kp.public)
-            val signer = JcaContentSignerBuilder("SHA256withRSA")
-                .setProvider(bcProvider)
-                .build(privKey)
-            val holder = builder.build(signer)
-            cert = JcaX509CertificateConverter()
-                .setProvider(bcProvider)
-                .getCertificate(holder)
-
+            cert = SelfSignedCertGenerator.generate(kp, "HyperOS4VietHoaDNT")
             keyFile.writeBytes(privKey.encoded)
             certFile.writeBytes(cert.encoded)
         }
@@ -130,7 +109,17 @@ object LocalAdbManager {
         withContext(Dispatchers.IO) {
             try {
                 setStatus(AdbStatus.PAIRING)
-                val ok = getOrCreate(context).pair(host, port, code.trim())
+                val cleanCode = code.trim()
+                val mgr = getOrCreate(context)
+                var ok = try {
+                    mgr.pair(host, port, cleanCode)
+                } catch (firstErr: Throwable) {
+                    if (host != "127.0.0.1") {
+                        mgr.pair("127.0.0.1", port, cleanCode)
+                    } else {
+                        throw firstErr
+                    }
+                }
                 if (ok) {
                     AppPrefs.setPairedAdb(context, true)
                     Result.success(true)
