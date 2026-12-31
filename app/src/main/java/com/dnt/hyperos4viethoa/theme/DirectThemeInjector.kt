@@ -17,15 +17,8 @@ data class ThemeInjectResult(
 )
 
 /**
- * Applies our freshly generated HyperOS 4 Vietnamese .mtz DIRECTLY via Xiaomi Theme Manager's
- * internal ApplyThemeForScreenshot API over built-in Wireless ADB (UID 2000).
- *
- * Why this replaces .data/.mrm patching:
- * - Modifying .mrm/.mrc files inside .data/ breaks Xiaomi's .mra cryptographic hash check,
- *   causing Theme Manager to reject Apply with "error: downloadRight|413".
- * - ApplyThemeForScreenshot is Xiaomi's native local MTZ apply route (used by MTZ Tester /
- *   HyperOS MTZ Studio) that applies a local .mtz directly without server license validation,
- *   requiring ZERO manual free-theme downloads and ZERO manual taps in Themes.
+ * Applies our freshly generated HyperOS 4 Vietnamese .mtz directly via Xiaomi Theme Manager
+ * over built-in Wireless ADB (UID 2000), writing clean output to a log file (no PTY echo truncation).
  */
 object DirectThemeInjector {
 
@@ -39,7 +32,6 @@ object DirectThemeInjector {
         mode: ThemeModeOption = ThemeModeOption.BOTH
     ): Result<ThemeInjectResult> = withContext(Dispatchers.IO) {
         try {
-            // 1. Build fresh native .mtz from this device's exact resources.arsc
             val buildRes = HyperOsThemeBuilder.buildNativeMtz(context, mode)
             if (buildRes.isFailure) {
                 return@withContext Result.failure(buildRes.exceptionOrNull() ?: IllegalStateException("Lỗi tạo gói Theme"))
@@ -52,40 +44,47 @@ object DirectThemeInjector {
             }
             val stagedMtz = File(stageDir, "HyperOS4-VietHoa-DNT.mtz")
             built.cacheFile.copyTo(stagedMtz, overwrite = true)
+            val outLog = File(stageDir, "apply_out.txt")
 
-            // 2. Copy .mtz directly into com.android.thememanager's own files/MIUI/theme/ directory
-            //    (100% readable by Theme Manager on Android 17) & launch ApplyThemeForScreenshot
             val applyScript = File(stageDir, "apply_mtz_direct.sh")
             applyScript.writeText(
                 "#!/system/bin/sh\n" +
+                    "exec > '${outLog.absolutePath}' 2>&1\n" +
                     "rm -f '$TM_DATA/meta/theme/$OLD_CUSTOM_ID.mrm' '$TM_DATA/content/theme/$OLD_CUSTOM_ID.mrc' '$TM_DATA/rights/theme/$OLD_CUSTOM_ID.mra' 2>/dev/null || true\n" +
                     "mkdir -p '$TM_THEME_DIR'\n" +
                     "cp -f '${stagedMtz.absolutePath}' '$TM_MTZ_DEST'\n" +
                     "chmod 644 '$TM_MTZ_DEST' 2>/dev/null || true\n" +
+                    "TM_VER=\$(dumpsys package com.android.thememanager 2>/dev/null | grep -m1 'versionName=' | tr -d ' ')\n" +
+                    "echo \"TM_VER=\$TM_VER\"\n" +
                     "ACT=\$(dumpsys package com.android.thememanager 2>/dev/null | grep -oE 'com\\.android\\.thememanager/[^ ]*ApplyTheme[^ ]*' | head -n 1)\n" +
                     "if [ -z \"\$ACT\" ]; then\n" +
                     "  ACT='com.android.thememanager/com.android.thememanager.ApplyThemeForScreenshot'\n" +
                     "fi\n" +
-                    "echo \"RESOLVED_ACT=\$ACT\"\n" +
+                    "echo \"TRY_A=\$ACT\"\n" +
                     "OUT=\$(am start -f 268435456 -n \"\$ACT\" --es api_called_from Themes --es theme_file_path '$TM_MTZ_DEST' 2>&1)\n" +
                     "RC=\$?\n" +
-                    "echo \"AM_RC=\$RC\"\n" +
-                    "echo \"AM_OUT=\$OUT\"\n" +
-                    "if [ \"\$RC\" -eq 0 ] && ! echo \"\$OUT\" | grep -qiE 'Error type|Exception|does not exist|Permission Denial'; then\n" +
+                    "echo \"A_RC=\$RC A_OUT=\$OUT\"\n" +
+                    "if [ \"\$RC\" -eq 0 ] && ! echo \"\$OUT\" | grep -qiE 'Error type|Exception|does not exist|Permission Denial|Error:'; then\n" +
                     "  sleep 2\n" +
                     "  cmd jobscheduler cancel com.android.thememanager 2>/dev/null || true\n" +
                     "  cmd appops set com.android.thememanager RUN_IN_BACKGROUND ignore 2>/dev/null || true\n" +
                     "  cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true\n" +
                     "  echo DIRECT_APPLY_OK\n" +
-                    "else\n" +
-                    "  echo DIRECT_APPLY_FAIL\n" +
-                    "fi\n",
+                    "  exit 0\n" +
+                    "fi\n" +
+                    "echo '---MATCHING_ACTS---'\n" +
+                    "dumpsys package com.android.thememanager 2>/dev/null | grep -oE 'com\\.android\\.thememanager/[^ ]+' | grep -iE 'apply|import|mtz|local|preview|detail' | sort -u | head -n 12\n" +
+                    "echo DIRECT_APPLY_FAIL\n",
                 StandardCharsets.UTF_8
             )
 
-            val shellRes = LocalAdbManager.runShell(context, "sh '${applyScript.absolutePath}' 2>&1")
-            val out = shellRes.getOrNull() ?: shellRes.exceptionOrNull()?.message ?: "NO_OUTPUT"
-            val ok = out.contains("DIRECT_APPLY_OK")
+            val shellRes = LocalAdbManager.runShell(context, "sh '${applyScript.absolutePath}'")
+            val cleanOut = if (outLog.exists() && outLog.length() > 0) {
+                outLog.readText(StandardCharsets.UTF_8).trim()
+            } else {
+                (shellRes.getOrNull() ?: shellRes.exceptionOrNull()?.message ?: "NO_OUTPUT").takeLast(400)
+            }
+            val ok = cleanOut.contains("DIRECT_APPLY_OK")
 
             Result.success(
                 ThemeInjectResult(
@@ -94,7 +93,7 @@ object DirectThemeInjector {
                     targetThemeTitle = "HyperOS 4 Việt Hoá (Áp dụng trực tiếp)",
                     totalStrings = built.totalStringsMatched,
                     mtzPath = built.publicDisplayPath,
-                    diagnosticLog = out.replace('\n', ' ').take(360)
+                    diagnosticLog = cleanOut.take(700)
                 )
             )
         } catch (t: Throwable) {
