@@ -5,7 +5,6 @@ import com.dnt.hyperos4viethoa.adb.LocalAdbManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -13,7 +12,9 @@ import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.util.zip.DeflaterOutputStream
 import java.util.zip.InflaterInputStream
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 data class BakPatchResult(
     val ok: Boolean,
@@ -25,9 +26,13 @@ data class BakPatchResult(
 
 /**
  * Patches Xiaomi Local Backup's Themes(com.android.thememanager).bak inside
- * /storage/emulated/0/MIUI/backup/AllBackup/<timestamp>/ so HyperOS 4's own
- * Backup & Restore (UID 1000) restores our 2,613-string Vietnamese theme natively
- * without requiring Root, Import button, or triggering error: downloadRight|413.
+ * /storage/emulated/0/MIUI/backup/AllBackup/<timestamp>/.
+ *
+ * Supports BOTH:
+ * 1. HyperOS 4 ZIP-based .bak (PK\x03\x04 — verified live on OS4.0.2.0.XNKCNXM: contains description.xml
+ *    at root or .data/ entries): injects our 6 live-extracted Vietnamese module ZIPs cleanly while
+ *    preserving all original metadata & entries!
+ * 2. Legacy MIUI ANDROID BACKUP TAR/zlib .bak.
  */
 object MiuiBackupPatcher {
 
@@ -94,54 +99,6 @@ object MiuiBackupPatcher {
         val folderName = deviceBakFile.parentFile?.name.orEmpty()
         val bakName = deviceBakFile.name
 
-        val rawBytes = origBakCopy.readBytes()
-        val magicBytes = MAGIC.toByteArray(StandardCharsets.US_ASCII)
-        val magicIdx = indexOfBytes(rawBytes, magicBytes)
-        if (magicIdx < 0) {
-            return BakPatchResult(
-                ok = false,
-                needsInitialBackup = false,
-                backupFolderName = folderName,
-                bakFileName = bakName,
-                diagnosticLog = "File .bak không có header ANDROID BACKUP (size=${rawBytes.size}, head=${rawBytes.take(32).joinToString(",")})"
-            )
-        }
-
-        val miuiPrefix = rawBytes.copyOfRange(0, magicIdx)
-        // Parse 4-line ANDROID BACKUP header: magic, version, compressed (0/1), encryption (none/AES-256)
-        var cursor = magicIdx
-        val headerLines = ArrayList<String>(4)
-        for (k in 0 until 4) {
-            val nl = indexOfByte(rawBytes, '\n'.code.toByte(), cursor)
-            if (nl < 0) {
-                return BakPatchResult(false, false, folderName, bakName, "Header ANDROID BACKUP bị thiếu dòng $k")
-            }
-            headerLines.add(String(rawBytes, cursor, nl - cursor, StandardCharsets.US_ASCII).trim())
-            cursor = nl + 1
-        }
-        val abHeaderBytes = rawBytes.copyOfRange(magicIdx, cursor)
-        val compressed = headerLines.getOrNull(2) == "1"
-        val encryption = headerLines.getOrNull(3).orEmpty()
-        if (!encryption.equals("none", ignoreCase = true)) {
-            return BakPatchResult(
-                ok = false,
-                needsInitialBackup = false,
-                backupFolderName = folderName,
-                bakFileName = bakName,
-                diagnosticLog = "Bản sao lưu đang bật mã hóa ($encryption). Hãy tắt mã hóa sao lưu rồi sao lưu lại Chủ đề."
-            )
-        }
-
-        // Read existing TAR entries from .bak
-        val payloadBytes = rawBytes.copyOfRange(cursor, rawBytes.size)
-        val tarIn: InputStream = if (compressed) {
-            InflaterInputStream(ByteArrayInputStream(payloadBytes))
-        } else {
-            ByteArrayInputStream(payloadBytes)
-        }
-        val existingEntries = readTarEntries(tarIn)
-        val entryNamesSample = existingEntries.take(8).joinToString(", ") { it.name }
-
         // Extract our 6 localized module ZIPs from built.cacheFile
         val modBytesMap = LinkedHashMap<String, ByteArray>()
         ZipFile(built.cacheFile).use { zf ->
@@ -151,8 +108,201 @@ object MiuiBackupPatcher {
             }
         }
         val fullMtzBytes = built.cacheFile.readBytes()
+        val rawBytes = origBakCopy.readBytes()
 
-        // Build clean .mrm + subResources inside apps/com.android.thememanager/ef/MIUI/theme/.data/
+        val patchedBakFile = File(stageDir, "patched_themes.bak")
+        val formatSummary: String
+
+        // FORMAT 1: HyperOS 4 ZIP-based .bak (starts with PK\x03\x04)
+        if (rawBytes.size >= 4 && rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte() &&
+            rawBytes[2] == 0x03.toByte() && rawBytes[3] == 0x04.toByte()
+        ) {
+            formatSummary = patchZipFormatBak(origBakCopy, patchedBakFile, modBytesMap, fullMtzBytes)
+        } else {
+            // FORMAT 2: Legacy ANDROID BACKUP TAR/zlib .bak
+            val magicBytes = MAGIC.toByteArray(StandardCharsets.US_ASCII)
+            val magicIdx = indexOfBytes(rawBytes, magicBytes)
+            if (magicIdx < 0) {
+                return BakPatchResult(
+                    ok = false,
+                    needsInitialBackup = false,
+                    backupFolderName = folderName,
+                    bakFileName = bakName,
+                    diagnosticLog = "Định dạng .bak không hỗ trợ (size=${rawBytes.size}, head=${rawBytes.take(16).joinToString(",")})"
+                )
+            }
+            val tarRes = patchAndroidBackupTarBak(rawBytes, magicIdx, patchedBakFile, modBytesMap, fullMtzBytes)
+            if (tarRes.startsWith("ERR:")) {
+                return BakPatchResult(false, false, folderName, bakName, tarRes.removePrefix("ERR:"))
+            }
+            formatSummary = tarRes
+        }
+
+        // Push patched .bak back over the exact original backup file & lock anti-reset
+        val pushLog = File(stageDir, "bak_push.txt")
+        val pushScript = File(stageDir, "push_bak.sh")
+        val newSize = patchedBakFile.length()
+        pushScript.writeText(
+            "#!/system/bin/sh\n" +
+                "exec > '${pushLog.absolutePath}' 2>&1\n" +
+                "cp -f '${patchedBakFile.absolutePath}' '$deviceBakPath'\n" +
+                "chmod 644 '$deviceBakPath' 2>/dev/null || true\n" +
+                "cmd jobscheduler cancel com.android.thememanager 2>/dev/null || true\n" +
+                "cmd appops set com.android.thememanager RUN_IN_BACKGROUND ignore 2>/dev/null || true\n" +
+                "cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true\n" +
+                "echo BAK_PATCH_OK_SIZE=$newSize\n",
+            StandardCharsets.UTF_8
+        )
+        LocalAdbManager.runShell(context, "sh '${pushScript.absolutePath}'")
+        val pushOut = if (pushLog.exists()) pushLog.readText(StandardCharsets.UTF_8).trim() else ""
+        val ok = pushOut.contains("BAK_PATCH_OK_SIZE=")
+
+        return BakPatchResult(
+            ok = ok,
+            needsInitialBackup = false,
+            backupFolderName = folderName,
+            bakFileName = bakName,
+            diagnosticLog = "BAK=$folderName/$bakName | $formatSummary | $pushOut".take(650)
+        )
+    }
+
+    private fun patchZipFormatBak(
+        origBakZip: File,
+        outBakZip: File,
+        modBytesMap: Map<String, ByteArray>,
+        fullMtzBytes: ByteArray
+    ): String {
+        val origNames = ArrayList<String>()
+        ZipFile(origBakZip).use { zf ->
+            val en = zf.entries()
+            while (en.hasMoreElements()) {
+                origNames.add(en.nextElement().name)
+            }
+        }
+
+        val hasRootDesc = origNames.any { it.equals("description.xml", ignoreCase = true) }
+        val dataPrefix = origNames.firstOrNull { it.contains(".data/") }
+            ?.substringBefore(".data/")
+            ?.let { "${it}.data" }
+
+        val injected = LinkedHashMap<String, ByteArray>()
+        val modeTag: String
+        if (hasRootDesc || dataPrefix == null) {
+            // Root-level HyperOS Theme Backup ZIP (contains description.xml + theme modules)
+            modeTag = "ZIP_ROOT_MTZ"
+            for ((mod, bytes) in modBytesMap) {
+                injected[mod] = bytes
+            }
+        } else {
+            // .data-structured Backup ZIP
+            modeTag = "ZIP_DATA($dataPrefix)"
+            val nowMs = System.currentTimeMillis()
+            val devDataBase = "/storage/emulated/0/Android/data/com.android.thememanager/files/MIUI/theme/.data"
+            val subArr = JSONArray()
+            for ((mod, mBytes) in modBytesMap) {
+                val modId = "${CUSTOM_ID}_${mod.replace('.', '_')}"
+                val modContentDev = "$devDataBase/content/$mod/$modId.mrc"
+                val modMetaDev = "$devDataBase/meta/$mod/$modId.mrm"
+                val modMeta = JSONObject().apply {
+                    put("localId", modId)
+                    put("onlineId", "")
+                    put("productId", "")
+                    put("moduleCode", mod)
+                    put("platform", 15)
+                    put("version", 1)
+                    put("uiVersion", 15)
+                    put("size", mBytes.size)
+                    put("downloadTime", nowMs)
+                    put("modifyTime", nowMs)
+                    put("contentPath", modContentDev)
+                    put("metaPath", modMetaDev)
+                    put("titles", JSONObject().put("default", "HyperOS 4 Việt Hoá (DNT)"))
+                }
+                injected["$dataPrefix/content/$mod/$modId.mrc"] = mBytes
+                injected["$dataPrefix/meta/$mod/$modId.mrm"] = modMeta.toString(2).toByteArray(StandardCharsets.UTF_8)
+                subArr.put(
+                    JSONObject().apply {
+                        put("localId", modId)
+                        put("metaPath", modMetaDev)
+                        put("contentPath", modContentDev)
+                        put("resourceCode", mod)
+                    }
+                )
+            }
+            val mainMrm = JSONObject().apply {
+                put("localId", CUSTOM_ID)
+                put("onlineId", "")
+                put("productId", "")
+                put("moduleCode", "theme")
+                put("platform", 15)
+                put("version", 1)
+                put("uiVersion", 15)
+                put("size", fullMtzBytes.size)
+                put("downloadTime", nowMs)
+                put("modifyTime", nowMs)
+                put("contentPath", "$devDataBase/content/theme/$CUSTOM_ID.mrc")
+                put("metaPath", "$devDataBase/meta/theme/$CUSTOM_ID.mrm")
+                put("titles", JSONObject().put("default", "HyperOS 4 Việt Hoá (DNT)"))
+                put("subResources", subArr)
+            }
+            injected["$dataPrefix/content/theme/$CUSTOM_ID.mrc"] = fullMtzBytes
+            injected["$dataPrefix/meta/theme/$CUSTOM_ID.mrm"] = mainMrm.toString(2).toByteArray(StandardCharsets.UTF_8)
+        }
+
+        ZipOutputStream(FileOutputStream(outBakZip)).use { zos ->
+            ZipFile(origBakZip).use { zf ->
+                val en = zf.entries()
+                while (en.hasMoreElements()) {
+                    val e = en.nextElement()
+                    if (injected.containsKey(e.name)) continue
+                    zos.putNextEntry(ZipEntry(e.name))
+                    if (!e.isDirectory) {
+                        zf.getInputStream(e).use { it.copyTo(zos) }
+                    }
+                    zos.closeEntry()
+                }
+            }
+            for ((path, bytes) in injected) {
+                zos.putNextEntry(ZipEntry(path))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+
+        val sample = origNames.take(10).joinToString(", ")
+        return "$modeTag (orig=${origNames.size}, injected=${injected.size}, entries=[$sample])"
+    }
+
+    private fun patchAndroidBackupTarBak(
+        rawBytes: ByteArray,
+        magicIdx: Int,
+        patchedBakFile: File,
+        modBytesMap: Map<String, ByteArray>,
+        fullMtzBytes: ByteArray
+    ): String {
+        val miuiPrefix = rawBytes.copyOfRange(0, magicIdx)
+        var cursor = magicIdx
+        val headerLines = ArrayList<String>(4)
+        for (k in 0 until 4) {
+            val nl = indexOfByte(rawBytes, '\n'.code.toByte(), cursor)
+            if (nl < 0) return "ERR:Header ANDROID BACKUP thiếu dòng $k"
+            headerLines.add(String(rawBytes, cursor, nl - cursor, StandardCharsets.US_ASCII).trim())
+            cursor = nl + 1
+        }
+        val abHeaderBytes = rawBytes.copyOfRange(magicIdx, cursor)
+        val compressed = headerLines.getOrNull(2) == "1"
+        val encryption = headerLines.getOrNull(3).orEmpty()
+        if (!encryption.equals("none", ignoreCase = true)) {
+            return "ERR:Bản sao lưu đang bật mã hóa ($encryption). Hãy tắt mã hóa sao lưu."
+        }
+
+        val payloadBytes = rawBytes.copyOfRange(cursor, rawBytes.size)
+        val tarIn: InputStream = if (compressed) {
+            InflaterInputStream(ByteArrayInputStream(payloadBytes))
+        } else {
+            ByteArrayInputStream(payloadBytes)
+        }
+        val existingEntries = readTarEntries(tarIn)
         val efBase = "apps/com.android.thememanager/ef/MIUI/theme/.data"
         val devDataBase = "/storage/emulated/0/Android/data/com.android.thememanager/files/MIUI/theme/.data"
         val nowMs = System.currentTimeMillis()
@@ -165,9 +315,6 @@ object MiuiBackupPatcher {
             val modMetaDev = "$devDataBase/meta/$mod/$modId.mrm"
             val modMeta = JSONObject().apply {
                 put("localId", modId)
-                put("onlineId", "")
-                put("productId", "")
-                put("assemblyId", "")
                 put("moduleCode", mod)
                 put("platform", 15)
                 put("version", 1)
@@ -193,9 +340,6 @@ object MiuiBackupPatcher {
 
         val mainMrm = JSONObject().apply {
             put("localId", CUSTOM_ID)
-            put("onlineId", "")
-            put("productId", "")
-            put("assemblyId", "")
             put("moduleCode", "theme")
             put("platform", 15)
             put("version", 1)
@@ -205,19 +349,12 @@ object MiuiBackupPatcher {
             put("modifyTime", nowMs)
             put("contentPath", "$devDataBase/content/theme/$CUSTOM_ID.mrc")
             put("metaPath", "$devDataBase/meta/theme/$CUSTOM_ID.mrm")
-            put("titles", JSONObject().apply {
-                put("default", "HyperOS 4 Việt Hoá (DNT)")
-                put("vi_VN", "HyperOS 4 Việt Hoá (DNT)")
-                put("en_US", "HyperOS 4 Vietnamese (DNT)")
-            })
-            put("authors", JSONObject().put("default", "DNT"))
+            put("titles", JSONObject().put("default", "HyperOS 4 Việt Hoá (DNT)"))
             put("subResources", subArr)
         }
         injectedEntries["$efBase/content/theme/$CUSTOM_ID.mrc"] = fullMtzBytes
         injectedEntries["$efBase/meta/theme/$CUSTOM_ID.mrm"] = mainMrm.toString(2).toByteArray(StandardCharsets.UTF_8)
 
-        // Rebuild TAR keeping all existing entries (replacing any old CUSTOM_ID paths) + appending injectedEntries
-        val patchedBakFile = File(stageDir, "patched_themes.bak")
         FileOutputStream(patchedBakFile).use { fos ->
             fos.write(miuiPrefix)
             fos.write(abHeaderBytes)
@@ -229,40 +366,11 @@ object MiuiBackupPatcher {
             for ((path, data) in injectedEntries) {
                 writeNewTarFile(tarOut, path, data, nowMs / 1000L)
             }
-            // End-of-archive: two 512-byte zero blocks
             tarOut.write(ByteArray(1024))
-            if (tarOut is DeflaterOutputStream) {
-                tarOut.finish()
-            }
+            if (tarOut is DeflaterOutputStream) tarOut.finish()
             tarOut.flush()
         }
-
-        // Write patched .bak back over the exact original backup file + sync descript.xml size if present
-        val pushLog = File(stageDir, "bak_push.txt")
-        val pushScript = File(stageDir, "push_bak.sh")
-        val newSize = patchedBakFile.length()
-        pushScript.writeText(
-            "#!/system/bin/sh\n" +
-                "exec > '${pushLog.absolutePath}' 2>&1\n" +
-                "cp -f '${patchedBakFile.absolutePath}' '$deviceBakPath'\n" +
-                "chmod 644 '$deviceBakPath' 2>/dev/null || true\n" +
-                "cmd jobscheduler cancel com.android.thememanager 2>/dev/null || true\n" +
-                "cmd appops set com.android.thememanager RUN_IN_BACKGROUND ignore 2>/dev/null || true\n" +
-                "cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true\n" +
-                "echo BAK_PATCH_OK_SIZE=$newSize\n",
-            StandardCharsets.UTF_8
-        )
-        LocalAdbManager.runShell(context, "sh '${pushScript.absolutePath}'")
-        val pushOut = if (pushLog.exists()) pushLog.readText(StandardCharsets.UTF_8).trim() else ""
-        val ok = pushOut.contains("BAK_PATCH_OK_SIZE=")
-
-        return BakPatchResult(
-            ok = ok,
-            needsInitialBackup = false,
-            backupFolderName = folderName,
-            bakFileName = bakName,
-            diagnosticLog = "BAK=$folderName/$bakName (entries=${existingEntries.size}+${injectedEntries.size}, cmp=$compressed, sample=[$entryNamesSample]) | $pushOut".take(550)
-        )
+        return "TAR_AB (entries=${existingEntries.size}+${injectedEntries.size}, cmp=$compressed)"
     }
 
     private fun readTarEntries(input: InputStream): List<TarItem> {
@@ -279,9 +387,7 @@ object MiuiBackupPatcher {
                 val pad = ((512L - (size % 512L)) % 512L).toInt()
                 if (pad > 0) readFully(input, ByteArray(pad))
                 buf
-            } else {
-                ByteArray(0)
-            }
+            } else ByteArray(0)
             items.add(TarItem(name, hdr.copyOf(), data))
         }
         return items
