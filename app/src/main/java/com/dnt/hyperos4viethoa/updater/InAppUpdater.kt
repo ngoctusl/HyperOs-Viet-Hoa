@@ -85,7 +85,7 @@ object InAppUpdater {
             } else {
                 UpdateCheckResult.UpToDate(BuildConfig.VERSION_NAME)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             UpdateCheckResult.Error("Không có kết nối mạng hoặc lỗi kiểm tra cập nhật.")
         } finally {
             conn?.disconnect()
@@ -151,7 +151,7 @@ object InAppUpdater {
             }
             onProgress(100)
             Result.success(target)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Result.failure(e)
         } finally {
             conn?.disconnect()

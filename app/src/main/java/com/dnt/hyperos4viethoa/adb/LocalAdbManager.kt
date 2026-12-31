@@ -2,13 +2,17 @@ package com.dnt.hyperos4viethoa.adb
 
 import android.content.Context
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import com.dnt.hyperos4viethoa.BuildConfig
+import com.dnt.hyperos4viethoa.data.AppPrefs
 import io.github.muntashirakon.adb.AbsAdbConnectionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -46,6 +50,7 @@ class LocalAdbConnection(private val appContext: Context) : AbsAdbConnectionMana
             val cf = CertificateFactory.getInstance("X.509")
             cert = certFile.inputStream().use { cf.generateCertificate(it) }
         } else {
+            val bcProvider = BouncyCastleProvider()
             val kpg = KeyPairGenerator.getInstance("RSA")
             kpg.initialize(2048, SecureRandom())
             val kp = kpg.generateKeyPair()
@@ -56,9 +61,13 @@ class LocalAdbConnection(private val appContext: Context) : AbsAdbConnectionMana
             val issuer = X500Name("CN=HyperOS4VietHoaDNT")
             val serial = BigInteger(64, SecureRandom())
             val builder = JcaX509v3CertificateBuilder(issuer, serial, now, expiry, issuer, kp.public)
-            val signer = JcaContentSignerBuilder("SHA256withRSA").build(privKey)
+            val signer = JcaContentSignerBuilder("SHA256withRSA")
+                .setProvider(bcProvider)
+                .build(privKey)
             val holder = builder.build(signer)
-            cert = JcaX509CertificateConverter().getCertificate(holder)
+            cert = JcaX509CertificateConverter()
+                .setProvider(bcProvider)
+                .getCertificate(holder)
 
             keyFile.writeBytes(privKey.encoded)
             certFile.writeBytes(cert.encoded)
@@ -91,12 +100,20 @@ object LocalAdbManager {
 
     fun setStatus(newStatus: AdbStatus) {
         status = newStatus
-        listeners.forEach { it(newStatus) }
+        listeners.forEach {
+            try {
+                it(newStatus)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun addStatusListener(listener: (AdbStatus) -> Unit) {
         listeners.add(listener)
-        listener(status)
+        try {
+            listener(status)
+        } catch (_: Throwable) {
+        }
     }
 
     fun removeStatusListener(listener: (AdbStatus) -> Unit) {
@@ -115,14 +132,15 @@ object LocalAdbManager {
                 setStatus(AdbStatus.PAIRING)
                 val ok = getOrCreate(context).pair(host, port, code.trim())
                 if (ok) {
+                    AppPrefs.setPairedAdb(context, true)
                     Result.success(true)
                 } else {
                     setStatus(AdbStatus.DISCONNECTED)
                     Result.failure(IllegalStateException("Mã ghép nối sai hoặc hết hạn. Hãy thử lại mã 6 số mới."))
                 }
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 setStatus(AdbStatus.DISCONNECTED)
-                Result.failure(e)
+                Result.failure(IllegalStateException("${t.javaClass.simpleName}: ${t.message}"))
             }
         }
 
@@ -137,15 +155,16 @@ object LocalAdbManager {
                 setStatus(AdbStatus.CONNECTING)
                 val ok = c.autoConnect(context.applicationContext, timeoutMs)
                 if (ok && c.isConnected) {
+                    AppPrefs.setPairedAdb(context, true)
                     setStatus(AdbStatus.READY)
                     Result.success(true)
                 } else {
                     setStatus(AdbStatus.DISCONNECTED)
                     Result.failure(IllegalStateException("Chưa kết nối được Gỡ lỗi không dây. Hãy bật công tắc Gỡ lỗi không dây trước."))
                 }
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 setStatus(AdbStatus.DISCONNECTED)
-                Result.failure(e)
+                Result.failure(IllegalStateException("${t.javaClass.simpleName}: ${t.message}"))
             }
         }
 
@@ -176,8 +195,8 @@ object LocalAdbManager {
                     }
                 }
                 Result.success(out.toString(StandardCharsets.UTF_8.name()).trim())
-            } catch (e: Exception) {
-                Result.failure(e)
+            } catch (t: Throwable) {
+                Result.failure(IllegalStateException("${t.javaClass.simpleName}: ${t.message}"))
             }
         }
 
@@ -259,23 +278,22 @@ object LocalAdbManager {
 
     fun isDeveloperOptionsEnabled(context: Context): Boolean {
         return try {
-            android.provider.Settings.Global.getInt(
+            Settings.Global.getInt(
                 context.contentResolver,
-                android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
                 0
             ) == 1
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
 
     fun isBatteryIgnored(context: Context): Boolean {
         return try {
-            val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
             pm.isIgnoringBatteryOptimizations(context.packageName)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
-
 }

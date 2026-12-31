@@ -14,6 +14,8 @@ object AppPrefs {
     private const val KEY_CUSTOM_DICT = "custom_dict_json"
     private const val KEY_ENABLED_PACKAGES = "enabled_packages"
     private const val KEY_AUTO_DOWNLOAD_UPDATE = "auto_download_update"
+    private const val KEY_HAS_PAIRED_ADB = "has_paired_adb"
+    private const val KEY_LAST_CRASH = "last_crash_log"
 
     val DEFAULT_SYSTEM_PACKAGES = linkedSetOf(
         "com.android.settings",
@@ -109,5 +111,24 @@ object AppPrefs {
 
     fun setAutoDownloadUpdateEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_DOWNLOAD_UPDATE, enabled).apply()
+    }
+
+    fun hasPairedAdb(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_HAS_PAIRED_ADB, false)
+
+    fun setPairedAdb(context: Context, paired: Boolean) {
+        prefs(context).edit().putBoolean(KEY_HAS_PAIRED_ADB, paired).apply()
+    }
+
+    fun getAndClearLastCrash(context: Context): String? {
+        val log = prefs(context).getString(KEY_LAST_CRASH, null)
+        if (log != null) {
+            prefs(context).edit().remove(KEY_LAST_CRASH).apply()
+        }
+        return log
+    }
+
+    fun saveLastCrash(context: Context, log: String) {
+        prefs(context).edit().putString(KEY_LAST_CRASH, log.take(2000)).commit()
     }
 }

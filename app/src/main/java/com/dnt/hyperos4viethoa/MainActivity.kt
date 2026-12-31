@@ -101,10 +101,33 @@ class MainActivity : AppCompatActivity() {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
 
-        // Silently try auto-connecting ADB if already paired before
-        lifecycleScope.launch {
-            LocalAdbManager.autoConnect(this@MainActivity, 4500L)
-            refreshChecklist()
+        // Install crash recorder so any Android 17 error is logged cleanly
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                AppPrefs.saveLastCrash(
+                    applicationContext,
+                    "${throwable.javaClass.name}: ${throwable.message}\n" +
+                        throwable.stackTrace.take(6).joinToString("\n") { "  at $it" }
+                )
+            } catch (_: Throwable) {
+            }
+            prevHandler?.uncaughtException(thread, throwable)
+        }
+
+        AppPrefs.getAndClearLastCrash(this)?.let { crashLog ->
+            appendLog("Nhật ký lỗi lần trước:\n$crashLog")
+        }
+
+        // Only auto-connect ADB silently if the device was already paired before (avoids Android 17 startup crash)
+        if (AppPrefs.hasPairedAdb(this)) {
+            lifecycleScope.launch {
+                val res = LocalAdbManager.autoConnect(this@MainActivity, 4500L)
+                res.onFailure { err ->
+                    appendLog("Tự kết nối ADB: ${err.message}")
+                }
+                refreshChecklist()
+            }
         }
     }
 
