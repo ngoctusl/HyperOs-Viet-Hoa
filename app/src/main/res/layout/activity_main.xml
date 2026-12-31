@@ -27,7 +27,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="Không Root • Shizuku vi-VN + Phủ dịch Offline + Dọn China"
+            android:text="Không Root • Không cần Shizuku • ADB nội bộ + Phủ dịch Offline"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
     </LinearLayout>
@@ -78,7 +78,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:text="Tự động kiểm tra và xử lý từng bước: Cài Shizuku → Ép tiếng Việt vi-VN → Tự bật Lớp phủ Trợ năng &amp; Chống tắt nền."
+                            android:text="Tự động toàn bộ trong 1 app duy nhất: Ghép nối không dây (1 lần) → Ép vi-VN → Tự bật Lớp phủ Trợ năng &amp; Chống tắt nền."
                             android:textColor="#E3F2FD"
                             android:textSize="12sp" />
 
@@ -152,7 +152,7 @@
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="Bước 1: Cầu nối Shizuku (Ép ngôn ngữ vi-VN)"
+                            android:text="Bước 1: ADB Không Dây Nội Bộ (Không cần Shizuku)"
                             android:textColor="@color/text_primary"
                             android:textSize="15sp"
                             android:textStyle="bold" />
@@ -178,7 +178,7 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginEnd="8dp"
                                 android:layout_weight="1"
-                                android:text="Kết nối Shizuku" />
+                                android:text="Ghép nối 6 số" />
 
                             <Button
                                 android:id="@+id/btnOpenDevOptions"
@@ -371,56 +371,7 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
                 android:paddingBottom="20dp">
-                <!-- Auto-Pilot 1-Tap Hero Card -->
-                <com.google.android.material.card.MaterialCardView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginBottom="12dp"
-                    app:cardBackgroundColor="@color/brand_primary"
-                    app:cardCornerRadius="18dp"
-                    app:cardElevation="2dp">
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="16dp">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Việt Hoá Tự Động 1 Chạm"
-                            android:textColor="#FFFFFF"
-                            android:textSize="17sp"
-                            android:textStyle="bold" />
-
-                        <TextView
-                            android:id="@+id/tvAutoPilotHint"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="4dp"
-                            android:text="Tự động kiểm tra và xử lý từng bước: Cài Shizuku → Ép tiếng Việt vi-VN → Tự bật Lớp phủ Trợ năng &amp; Chống tắt nền."
-                            android:textColor="#E3F2FD"
-                            android:textSize="12sp" />
-
-                        <ProgressBar
-                            android:id="@+id/progressShizukuDownload"
-                            style="?android:attr/progressBarStyleHorizontal"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:max="100"
-                            android:visibility="gone" />
-
-                        <Button
-                            android:id="@+id/btnAutoPilot"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:text="Chạy Việt Hoá Tự Động Ngay" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
 
 
                 <com.google.android.material.card.MaterialCardView

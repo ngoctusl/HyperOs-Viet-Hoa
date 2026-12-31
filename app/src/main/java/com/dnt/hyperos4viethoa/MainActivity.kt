@@ -1,8 +1,10 @@
 package com.dnt.hyperos4viethoa
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -13,26 +15,28 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.dnt.hyperos4viethoa.adb.AdbPairingService
+import com.dnt.hyperos4viethoa.adb.AdbStatus
+import com.dnt.hyperos4viethoa.adb.LocalAdbManager
 import com.dnt.hyperos4viethoa.data.AppPrefs
 import com.dnt.hyperos4viethoa.data.BloatwareCatalog
 import com.dnt.hyperos4viethoa.data.BloatwareItem
 import com.dnt.hyperos4viethoa.data.DictionaryRepository
 import com.dnt.hyperos4viethoa.databinding.ActivityMainBinding
-import com.dnt.hyperos4viethoa.shizuku.ShizukuAutoInstaller
-import com.dnt.hyperos4viethoa.shizuku.ShizukuManager
-import com.dnt.hyperos4viethoa.shizuku.ShizukuStatus
 import com.dnt.hyperos4viethoa.translate.HyperOsTranslateAccessibilityService
 import com.dnt.hyperos4viethoa.ui.BloatwareAdapter
 import com.dnt.hyperos4viethoa.ui.DictAdapter
 import com.dnt.hyperos4viethoa.updater.InAppUpdater
 import com.dnt.hyperos4viethoa.updater.ReleaseInfo
 import com.dnt.hyperos4viethoa.updater.UpdateCheckResult
-import java.io.File
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
@@ -43,21 +47,22 @@ class MainActivity : AppCompatActivity() {
     private val bloatItems: MutableList<BloatwareItem> = BloatwareCatalog.getCatalog().toMutableList()
     private var pendingRelease: ReleaseInfo? = null
     private var downloadedApkFile: File? = null
-    private var isDownloadingShizuku = false
-    private var autoEnabledOnce = false
 
-    private val shizukuListener: (ShizukuStatus) -> Unit = { status ->
+    private val notifPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startPairingAndOpenDevOptions()
+        } else {
+            showManualPairingDialog()
+        }
+    }
+
+    private val adbListener: (AdbStatus) -> Unit = { status ->
         runOnUiThread {
-            updateShizukuUi(status)
-            if (status == ShizukuStatus.READY) {
+            updateAdbUi(status)
+            if (status == AdbStatus.READY) {
                 refreshDeviceAndPackages()
-                if (!autoEnabledOnce && !HyperOsTranslateAccessibilityService.isRunning()) {
-                    autoEnabledOnce = true
-                    lifecycleScope.launch {
-                        ShizukuManager.enableAccessibilityAndWhitelist()
-                        updateAccessibilityUi()
-                    }
-                }
             }
         }
     }
@@ -68,7 +73,6 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         DictionaryRepository.ensureLoaded(this)
-        ShizukuManager.init()
 
         setupBottomNav()
         setupOverviewTab()
@@ -76,20 +80,27 @@ class MainActivity : AppCompatActivity() {
         setupDictionaryTab()
         setupDebloatTab()
         setupUpdaterUi()
+
+        LocalAdbManager.addStatusListener(adbListener)
         checkForUpdates(autoDownload = AppPrefs.isAutoDownloadUpdateEnabled(this), silentIfUpToDate = true)
 
-        ShizukuManager.addStatusListener(shizukuListener)
+        // Silently try auto-connecting if device was paired before
+        lifecycleScope.launch {
+            LocalAdbManager.autoConnect(this@MainActivity, 4000L)
+        }
     }
 
     override fun onResume() {
         super.onResume()
         updateAccessibilityUi()
-        if (ShizukuManager.isBinderAlive() && ShizukuManager.hasPermission()) { ShizukuManager.bindServiceIfNeeded() }
-        updateShizukuUi(ShizukuManager.getStatus())
+        updateAdbUi(LocalAdbManager.getStatus())
+        if (LocalAdbManager.isConnected()) {
+            refreshDeviceAndPackages()
+        }
     }
 
     override fun onDestroy() {
-        ShizukuManager.removeStatusListener(shizukuListener)
+        LocalAdbManager.removeStatusListener(adbListener)
         super.onDestroy()
     }
 
@@ -113,33 +124,38 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnShizukuAction.setOnClickListener {
-            handleSmartShizukuAction()
+            beginWirelessPairingFlow()
+        }
+
+        binding.btnShizukuAction.setOnLongClickListener {
+            showManualPairingDialog()
+            true
         }
 
         binding.btnApplyViLocale.setOnClickListener {
             lifecycleScope.launch {
-                appendLog("Đang ép system_locales = vi-VN qua Shizuku...")
-                val res = ShizukuManager.applyVietnameseLocale()
+                appendLog("Đang ép system_locales = vi-VN qua ADB nội bộ...")
+                val res = LocalAdbManager.applyVietnameseLocale(this@MainActivity)
                 res.onSuccess { out ->
                     appendLog("Thành công: $out")
-                    toast("Đã ép Tiếng Việt (vi-VN)! Hãy khởi động lại máy hoặc mở lại các app để áp dụng.")
+                    toast("Đã ép Tiếng Việt (vi-VN)! Mở lại ứng dụng hoặc khởi động lại để áp dụng.")
                     refreshDeviceAndPackages()
                 }.onFailure { err ->
                     appendLog("Lỗi: ${err.message}")
-                    toast(err.message ?: "Không thể chạy lệnh Shizuku")
+                    toast(err.message ?: "Chưa ghép nối Gỡ lỗi không dây")
                 }
             }
         }
 
         binding.btnRestoreEnLocale.setOnClickListener {
             lifecycleScope.launch {
-                val res = ShizukuManager.restoreLocale("en-US")
+                val res = LocalAdbManager.restoreLocale(this@MainActivity, "en-US")
                 res.onSuccess { out ->
                     appendLog("Khôi phục en-US: $out")
                     toast("Đã chuyển lại tiếng Anh (en-US).")
                     refreshDeviceAndPackages()
                 }.onFailure { err ->
-                    toast(err.message ?: "Lỗi Shizuku")
+                    toast(err.message ?: "Lỗi kết nối ADB nội bộ")
                 }
             }
         }
@@ -153,12 +169,113 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnOpenDevOptions.setOnClickListener {
-            try {
-                startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-            } catch (_: Exception) {
-                startActivity(Intent(Settings.ACTION_SETTINGS))
+            openDevOptions()
+        }
+    }
+
+    private fun runOneTapAutoPilot() {
+        if (LocalAdbManager.isConnected()) {
+            lifecycleScope.launch {
+                appendLog("Đang chạy Việt Hoá Toàn Bộ HyperOS 4 (vi-VN + Trợ năng + Chống tắt nền)...")
+                val res = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
+                res.onSuccess { out ->
+                    appendLog("Hoàn tất tự động: $out")
+                    AppPrefs.setOverlayEnabled(this@MainActivity, true)
+                    HyperOsTranslateAccessibilityService.refreshNow()
+                    updateAccessibilityUi()
+                    refreshDeviceAndPackages()
+                    toast("Xong! Đã ép Tiếng Việt (vi-VN) và tự bật Lớp phủ dịch HyperOS 4.")
+                }.onFailure { err ->
+                    appendLog("Lỗi: ${err.message}")
+                    toast(err.message ?: "Thử ghép nối lại Gỡ lỗi không dây.")
+                }
+            }
+            return
+        }
+
+        // Try silent reconnect first in case device was paired earlier
+        lifecycleScope.launch {
+            appendLog("Đang tự động tìm cổng Gỡ lỗi không dây...")
+            val auto = LocalAdbManager.autoConnect(this@MainActivity, 5000L)
+            if (auto.isSuccess) {
+                runOneTapAutoPilot()
+            } else {
+                beginWirelessPairingFlow()
             }
         }
+    }
+
+    private fun beginWirelessPairingFlow() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        startPairingAndOpenDevOptions()
+    }
+
+    private fun startPairingAndOpenDevOptions() {
+        AdbPairingService.start(this)
+        appendLog("Đã bật tìm ghép nối tự động. Hãy bật Gỡ lỗi không dây > Ghép nối bằng mã 6 số rồi nhập mã trên thông báo!")
+        toast("Nhập mã 6 số ngay trên thông báo để app tự Việt hoá!")
+        openDevOptions()
+    }
+
+    private fun openDevOptions() {
+        try {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    private fun showManualPairingDialog() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+        }
+        val etPort = EditText(this).apply {
+            hint = "Cổng ghép nối (VD: 37451)"
+            if (AdbPairingService.discoveredPort > 0) setText(AdbPairingService.discoveredPort.toString())
+        }
+        val etCode = EditText(this).apply {
+            hint = "Mã ghép nối 6 chữ số"
+        }
+        layout.addView(etPort)
+        layout.addView(etCode)
+
+        AlertDialog.Builder(this)
+            .setTitle("Ghép nối thủ công (Dự phòng)")
+            .setView(layout)
+            .setPositiveButton("Ghép nối & Việt hoá") { _, _ ->
+                val port = etPort.text.toString().trim().toIntOrNull() ?: 0
+                val code = etCode.text.toString().trim()
+                if (port <= 0 || code.length != 6) {
+                    toast("Cần nhập đúng cổng và mã 6 số.")
+                    return@setPositiveButton
+                }
+                lifecycleScope.launch {
+                    val pr = LocalAdbManager.pair(this@MainActivity, "127.0.0.1", port, code)
+                    if (pr.isSuccess) {
+                        val cr = LocalAdbManager.autoConnect(this@MainActivity, 9000L)
+                        if (cr.isSuccess) {
+                            LocalAdbManager.runFullAutoLocalization(this@MainActivity)
+                            AppPrefs.setOverlayEnabled(this@MainActivity, true)
+                            HyperOsTranslateAccessibilityService.refreshNow()
+                            updateAccessibilityUi()
+                            refreshDeviceAndPackages()
+                            toast("Xong! Đã Việt hoá HyperOS 4 tự động.")
+                        } else {
+                            toast("Đã ghép nối! Hãy bật lại Gỡ lỗi không dây và bấm chạy lại.")
+                        }
+                    } else {
+                        toast(pr.exceptionOrNull()?.message ?: "Ghép nối thất bại.")
+                    }
+                }
+            }
+            .setNegativeButton("Huỷ", null)
+            .show()
     }
 
     private fun setupOverlayTab() {
@@ -244,13 +361,13 @@ class MainActivity : AppCompatActivity() {
             onToggleSelect = { _, _ -> updateDebloatButtonText() },
             onRestoreClick = { item ->
                 lifecycleScope.launch {
-                    val res = ShizukuManager.restorePackage(item.packageName)
+                    val res = LocalAdbManager.restorePackage(this@MainActivity, item.packageName)
                     res.onSuccess { out ->
                         appendLog("Khôi phục ${item.packageName}: $out")
                         toast("Đã khôi phục ${item.title}")
                         refreshDeviceAndPackages()
                     }.onFailure { err ->
-                        toast(err.message ?: "Lỗi Shizuku")
+                        toast(err.message ?: "Lỗi kết nối ADB nội bộ")
                     }
                 }
             }
@@ -277,12 +394,12 @@ class MainActivity : AppCompatActivity() {
             }
             AlertDialog.Builder(this)
                 .setTitle("Gỡ ${targets.size} app rác China?")
-                .setMessage("Thao tác dùng lệnh pm uninstall -k --user 0 (chỉ ẩn cho người dùng hiện tại, an toàn tuyệt đối và có thể khôi phục 1 chạm bất cứ lúc nào).")
+                .setMessage("Thao tác dùng lệnh pm uninstall -k --user 0 (an toàn tuyệt đối, có thể khôi phục 1 chạm bất cứ lúc nào).")
                 .setPositiveButton("Gỡ ngay") { _, _ ->
                     lifecycleScope.launch {
                         var ok = 0
                         for (item in targets) {
-                            val r = ShizukuManager.uninstallForUser0(item.packageName)
+                            val r = LocalAdbManager.uninstallForUser0(this@MainActivity, item.packageName)
                             val out = r.getOrNull() ?: r.exceptionOrNull()?.message ?: ""
                             appendLog("Gỡ ${item.packageName}: $out")
                             if (out.contains("Success", ignoreCase = true)) {
@@ -296,6 +413,90 @@ class MainActivity : AppCompatActivity() {
                 }
                 .setNegativeButton("Huỷ", null)
                 .show()
+        }
+    }
+
+    private fun setupUpdaterUi() {
+        binding.tvUpdateStatus.text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}"
+        binding.switchAutoUpdate.isChecked = AppPrefs.isAutoDownloadUpdateEnabled(this)
+        binding.switchAutoUpdate.setOnCheckedChangeListener { _, isChecked ->
+            AppPrefs.setAutoDownloadUpdateEnabled(this, isChecked)
+        }
+        binding.btnCheckUpdate.setOnClickListener {
+            checkForUpdates(autoDownload = AppPrefs.isAutoDownloadUpdateEnabled(this), silentIfUpToDate = false)
+        }
+        binding.btnInstallUpdate.setOnClickListener {
+            val ready = downloadedApkFile
+            if (ready != null && ready.exists()) {
+                val started = InAppUpdater.installApk(this, ready)
+                if (!started) {
+                    toast("Hãy cấp quyền 'Cài đặt ứng dụng không xác định' cho app rồi bấm Cập nhật ngay lần nữa.")
+                }
+            } else {
+                pendingRelease?.let { startDownloadUpdate(it) }
+            }
+        }
+    }
+
+    private fun checkForUpdates(autoDownload: Boolean, silentIfUpToDate: Boolean) {
+        lifecycleScope.launch {
+            if (!silentIfUpToDate) binding.tvUpdateStatus.text = "Đang kiểm tra bản cập nhật mới..."
+            when (val res = InAppUpdater.checkLatestRelease(this@MainActivity)) {
+                is UpdateCheckResult.UpToDate -> {
+                    binding.tvUpdateStatus.text = "Bạn đang dùng bản mới nhất (v${res.currentVersion})."
+                    binding.btnInstallUpdate.visibility = View.GONE
+                    binding.progressUpdate.visibility = View.GONE
+                    if (!silentIfUpToDate) toast("Đang ở phiên bản mới nhất!")
+                }
+                is UpdateCheckResult.UpdateAvailable -> {
+                    pendingRelease = res.release
+                    if (res.downloadedApk != null) {
+                        downloadedApkFile = res.downloadedApk
+                        binding.tvUpdateStatus.text = "Đã tải sẵn bản mới ${res.release.versionDisplay}. Bấm 'Cập nhật ngay'."
+                        binding.btnInstallUpdate.text = "Cập nhật ngay"
+                        binding.btnInstallUpdate.visibility = View.VISIBLE
+                        binding.progressUpdate.visibility = View.GONE
+                    } else if (autoDownload) {
+                        startDownloadUpdate(res.release)
+                    } else {
+                        binding.tvUpdateStatus.text = "Có bản mới ${res.release.versionDisplay}."
+                        binding.btnInstallUpdate.text = "Tải & Cập nhật"
+                        binding.btnInstallUpdate.visibility = View.VISIBLE
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    binding.tvUpdateStatus.text = if (!silentIfUpToDate) res.message else "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}"
+                }
+            }
+        }
+    }
+
+    private fun startDownloadUpdate(release: ReleaseInfo) {
+        lifecycleScope.launch {
+            binding.tvUpdateStatus.text = "Đang tải ngầm bản mới ${release.versionDisplay}..."
+            binding.progressUpdate.visibility = View.VISIBLE
+            binding.progressUpdate.progress = 0
+            binding.btnInstallUpdate.visibility = View.GONE
+
+            val res = InAppUpdater.downloadApk(this@MainActivity, release) { pct ->
+                runOnUiThread {
+                    binding.progressUpdate.progress = pct
+                    binding.tvUpdateStatus.text = "Đang tải ngầm ${release.versionDisplay} ($pct%)..."
+                }
+            }
+            res.onSuccess { file ->
+                downloadedApkFile = file
+                binding.progressUpdate.visibility = View.GONE
+                binding.tvUpdateStatus.text = "Đã tải xong ${release.versionDisplay}! Bấm 'Cập nhật ngay'."
+                binding.btnInstallUpdate.text = "Cập nhật ngay"
+                binding.btnInstallUpdate.visibility = View.VISIBLE
+                toast("Đã tải xong bản cập nhật ${release.versionDisplay}!")
+            }.onFailure { err ->
+                binding.progressUpdate.visibility = View.GONE
+                binding.tvUpdateStatus.text = "Tải thất bại: ${err.message}"
+                binding.btnInstallUpdate.text = "Thử tải lại"
+                binding.btnInstallUpdate.visibility = View.VISIBLE
+            }
         }
     }
 
@@ -356,32 +557,25 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun updateShizukuUi(status: ShizukuStatus) {
-        val shizukuInstalled = ShizukuAutoInstaller.isInstalled(this)
+    private fun updateAdbUi(status: AdbStatus) {
         when (status) {
-            ShizukuStatus.NOT_RUNNING -> {
-                if (!shizukuInstalled) {
-                    binding.tvShizukuStatus.text = "Chưa cài Shizuku • Bấm nút bên dưới để tự tải & cài đặt ngay (không cần tìm link). Lưu ý: Lớp phủ dịch Cài đặt vẫn chạy được ngay mà không cần Shizuku."
-                    binding.btnShizukuAction.text = "Tự tải & Cài Shizuku"
-                    binding.btnAutoPilot.text = "Bước 1: Tự tải & Cài Shizuku ngay"
-                } else {
-                    binding.tvShizukuStatus.text = "Đã cài Shizuku nhưng chưa bật • Mở Shizuku rồi ghép nối Gỡ lỗi không dây."
-                    binding.btnShizukuAction.text = "Mở Shizuku"
-                    binding.btnAutoPilot.text = "Mở Shizuku để kích hoạt"
-                }
+            AdbStatus.DISCONNECTED -> {
+                binding.tvShizukuStatus.text = "Chưa ghép nối • Không cần cài Shizuku! Bấm nút bên dưới, bật Gỡ lỗi không dây & nhập mã 6 số đúng 1 lần duy nhất."
+                binding.btnShizukuAction.text = "Ghép nối 6 số"
+                binding.btnAutoPilot.text = "Kích Hoạt & Việt Hoá Tự Động (Không cần Shizuku)"
             }
-            ShizukuStatus.NO_PERMISSION -> {
-                binding.tvShizukuStatus.text = "Shizuku đang chạy • Bấm cấp quyền để app tự động Việt hoá."
-                binding.btnShizukuAction.text = "Cấp quyền Shizuku"
-                binding.btnAutoPilot.text = "Cấp quyền Shizuku & Tự Việt hoá"
+            AdbStatus.PAIRING -> {
+                binding.tvShizukuStatus.text = "Đang ghép nối Gỡ lỗi không dây nội bộ..."
+                binding.btnShizukuAction.text = "Đang ghép nối..."
+                binding.btnAutoPilot.text = "Đang ghép nối..."
             }
-            ShizukuStatus.CONNECTING -> {
-                binding.tvShizukuStatus.text = "Đang tự động kết nối cầu nối Shell Shizuku..."
-                binding.btnShizukuAction.text = "Kết nối lại"
-                binding.btnAutoPilot.text = "Đang kết nối Shizuku..."
+            AdbStatus.CONNECTING -> {
+                binding.tvShizukuStatus.text = "Đang kết nối ADB nội bộ..."
+                binding.btnShizukuAction.text = "Đang kết nối..."
+                binding.btnAutoPilot.text = "Đang kết nối..."
             }
-            ShizukuStatus.READY -> {
-                binding.tvShizukuStatus.text = "Sẵn sàng (Quyền ADB Shell UID 2000) • Tự động hoá hoàn toàn"
+            AdbStatus.READY -> {
+                binding.tvShizukuStatus.text = "Đã kết nối ADB nội bộ (UID 2000) • Không cần Shizuku!"
                 binding.btnShizukuAction.text = "Đã kết nối"
                 binding.btnAutoPilot.text = "Việt Hoá Toàn Bộ HyperOS 4 (1 Chạm)"
             }
@@ -393,13 +587,13 @@ class MainActivity : AppCompatActivity() {
         binding.tvAccessibilityStatus.text = if (running) {
             "Đang hoạt động • Sẵn sàng dịch phủ giao diện HyperOS 4"
         } else {
-            "Chưa bật • Nhấn nút bên dưới để cấp quyền Trợ năng"
+            "Chưa bật • Sau khi ghép nối app sẽ tự bật, hoặc nhấn nút bên dưới"
         }
     }
 
     private fun refreshDeviceAndPackages() {
         lifecycleScope.launch {
-            val info = ShizukuManager.getDeviceHyperOsInfo()
+            val info = LocalAdbManager.getDeviceHyperOsInfo(this@MainActivity)
             if (info.isNotEmpty()) {
                 val osName = info["os"].orEmpty().ifBlank { "HyperOS" }
                 val inc = info["inc"].orEmpty()
@@ -408,7 +602,7 @@ class MainActivity : AppCompatActivity() {
                 binding.tvDeviceSummary.text =
                     "${Build.MANUFACTURER} ${Build.MODEL} • $osName ($inc)\nAndroid ${Build.VERSION.RELEASE} • Vùng: $region • Locale: $sysLocale"
             }
-            val installed = ShizukuManager.getInstalledPackages()
+            val installed = LocalAdbManager.getInstalledPackages(this@MainActivity)
             if (installed.isNotEmpty()) {
                 bloatItems.forEach { item ->
                     item.isInstalled = installed.contains(item.packageName)
@@ -433,192 +627,4 @@ class MainActivity : AppCompatActivity() {
     private fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
-
-    private fun setupUpdaterUi() {
-        binding.tvUpdateStatus.text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}"
-        binding.switchAutoUpdate.isChecked = AppPrefs.isAutoDownloadUpdateEnabled(this)
-        binding.switchAutoUpdate.setOnCheckedChangeListener { _, isChecked ->
-            AppPrefs.setAutoDownloadUpdateEnabled(this, isChecked)
-        }
-        binding.btnCheckUpdate.setOnClickListener {
-            checkForUpdates(autoDownload = AppPrefs.isAutoDownloadUpdateEnabled(this), silentIfUpToDate = false)
-        }
-        binding.btnInstallUpdate.setOnClickListener {
-            val ready = downloadedApkFile
-            if (ready != null && ready.exists()) {
-                val started = InAppUpdater.installApk(this, ready)
-                if (!started) {
-                    toast("Hãy cấp quyền 'Cài đặt ứng dụng không xác định' cho app rồi bấm Cập nhật ngay lần nữa.")
-                }
-            } else {
-                val rel = pendingRelease
-                if (rel != null) {
-                    startDownloadUpdate(rel)
-                }
-            }
-        }
-    }
-
-    private fun checkForUpdates(autoDownload: Boolean, silentIfUpToDate: Boolean) {
-        lifecycleScope.launch {
-            if (!silentIfUpToDate) {
-                binding.tvUpdateStatus.text = "Đang kiểm tra bản cập nhật mới..."
-            }
-            when (val res = InAppUpdater.checkLatestRelease(this@MainActivity)) {
-                is UpdateCheckResult.UpToDate -> {
-                    binding.tvUpdateStatus.text = "Bạn đang dùng bản mới nhất (v${res.currentVersion})."
-                    binding.btnInstallUpdate.visibility = View.GONE
-                    binding.progressUpdate.visibility = View.GONE
-                    if (!silentIfUpToDate) toast("Đang ở phiên bản mới nhất!")
-                }
-                is UpdateCheckResult.UpdateAvailable -> {
-                    pendingRelease = res.release
-                    if (res.downloadedApk != null) {
-                        downloadedApkFile = res.downloadedApk
-                        binding.tvUpdateStatus.text = "Đã tải sẵn bản mới ${res.release.versionDisplay}. Bấm 'Cập nhật ngay' để cài đặt."
-                        binding.btnInstallUpdate.text = "Cập nhật ngay"
-                        binding.btnInstallUpdate.visibility = View.VISIBLE
-                        binding.progressUpdate.visibility = View.GONE
-                    } else if (autoDownload) {
-                        startDownloadUpdate(res.release)
-                    } else {
-                        binding.tvUpdateStatus.text = "Có bản mới ${res.release.versionDisplay}. Bấm 'Tải & Cập nhật' để nâng cấp."
-                        binding.btnInstallUpdate.text = "Tải & Cập nhật"
-                        binding.btnInstallUpdate.visibility = View.VISIBLE
-                    }
-                }
-                is UpdateCheckResult.Error -> {
-                    if (!silentIfUpToDate) {
-                        binding.tvUpdateStatus.text = res.message
-                    } else {
-                        binding.tvUpdateStatus.text = "Phiên bản hiện tại: v${BuildConfig.VERSION_NAME}"
-                    }
-                }
-            }
-        }
-    }
-
-    private fun startDownloadUpdate(release: ReleaseInfo) {
-        lifecycleScope.launch {
-            binding.tvUpdateStatus.text = "Đang tải ngầm bản mới ${release.versionDisplay}..."
-            binding.progressUpdate.visibility = View.VISIBLE
-            binding.progressUpdate.progress = 0
-            binding.btnInstallUpdate.visibility = View.GONE
-
-            val res = InAppUpdater.downloadApk(this@MainActivity, release) { pct ->
-                runOnUiThread {
-                    binding.progressUpdate.progress = pct
-                    binding.tvUpdateStatus.text = "Đang tải ngầm ${release.versionDisplay} ($pct%)..."
-                }
-            }
-            res.onSuccess { file ->
-                downloadedApkFile = file
-                binding.progressUpdate.visibility = View.GONE
-                binding.tvUpdateStatus.text = "Đã tải xong ${release.versionDisplay}! Bấm 'Cập nhật ngay' để cài đặt."
-                binding.btnInstallUpdate.text = "Cập nhật ngay"
-                binding.btnInstallUpdate.visibility = View.VISIBLE
-                toast("Đã tải xong bản cập nhật ${release.versionDisplay}. Bấm Cập nhật ngay!")
-            }.onFailure { err ->
-                binding.progressUpdate.visibility = View.GONE
-                binding.tvUpdateStatus.text = "Tải bản cập nhật thất bại: ${err.message}"
-                binding.btnInstallUpdate.text = "Thử tải lại"
-                binding.btnInstallUpdate.visibility = View.VISIBLE
-            }
-        }
-    }
-
-
-    private fun handleSmartShizukuAction() {
-        if (!ShizukuAutoInstaller.isInstalled(this)) {
-            startAutoDownloadShizuku()
-            return
-        }
-        val status = ShizukuManager.getStatus()
-        if (status == ShizukuStatus.NOT_RUNNING) {
-            val launch = packageManager.getLaunchIntentForPackage(ShizukuAutoInstaller.SHIZUKU_PKG)
-            if (launch != null) {
-                startActivity(launch)
-                toast("Trong Shizuku: chọn Ghép nối qua Gỡ lỗi không dây rồi bấm Bắt đầu.")
-            } else {
-                startAutoDownloadShizuku()
-            }
-        } else {
-            ShizukuManager.requestPermissionOrBind()
-        }
-    }
-
-    private fun runOneTapAutoPilot() {
-        val status = ShizukuManager.getStatus()
-        when (status) {
-            ShizukuStatus.NOT_RUNNING -> {
-                if (!ShizukuAutoInstaller.isInstalled(this)) {
-                    startAutoDownloadShizuku()
-                } else {
-                    // If Accessibility isn't on yet, remind user they can also enable overlay immediately
-                    handleSmartShizukuAction()
-                }
-            }
-            ShizukuStatus.NO_PERMISSION, ShizukuStatus.CONNECTING -> {
-                ShizukuManager.requestPermissionOrBind()
-            }
-            ShizukuStatus.READY -> {
-                lifecycleScope.launch {
-                    appendLog("Đang chạy Việt Hoá Tự Động 1 Chạm (vi-VN + tự bật Trợ năng + chống tắt nền)...")
-                    val res = ShizukuManager.runFullAutoLocalization()
-                    res.onSuccess { out ->
-                        appendLog("Hoàn tất tự động: $out")
-                        AppPrefs.setOverlayEnabled(this@MainActivity, true)
-                        HyperOsTranslateAccessibilityService.refreshNow()
-                        updateAccessibilityUi()
-                        refreshDeviceAndPackages()
-                        toast("Xong! Đã ép Tiếng Việt (vi-VN) và tự bật Lớp phủ dịch HyperOS 4.")
-                    }.onFailure { err ->
-                        appendLog("Lỗi tự động: ${err.message}")
-                        toast(err.message ?: "Không thể chạy tự động qua Shizuku")
-                    }
-                }
-            }
-        }
-    }
-
-    private fun startAutoDownloadShizuku() {
-        if (isDownloadingShizuku) {
-            toast("Đang tải Shizuku, vui lòng đợi giây lát...")
-            return
-        }
-        isDownloadingShizuku = true
-        binding.progressShizukuDownload.visibility = View.VISIBLE
-        binding.progressShizukuDownload.progress = 0
-        binding.btnAutoPilot.text = "Đang tải Shizuku chính chủ..."
-        binding.btnShizukuAction.isEnabled = false
-        appendLog("Đang tự động tải Shizuku chính chủ...")
-
-        lifecycleScope.launch {
-            val res = ShizukuAutoInstaller.downloadLatestShizukuApk(this@MainActivity) { pct ->
-                runOnUiThread {
-                    binding.progressShizukuDownload.progress = pct
-                    binding.btnAutoPilot.text = "Đang tải Shizuku ($pct%)..."
-                }
-            }
-            isDownloadingShizuku = false
-            binding.progressShizukuDownload.visibility = View.GONE
-            binding.btnShizukuAction.isEnabled = true
-
-            res.onSuccess { apkFile ->
-                appendLog("Đã tải xong Shizuku, đang mở trình cài đặt...")
-                val started = ShizukuAutoInstaller.installShizukuApk(this@MainActivity, apkFile)
-                if (!started) {
-                    toast("Hãy bật quyền 'Cài đặt ứng dụng không xác định' cho app rồi bấm lại để cài Shizuku.")
-                } else {
-                    toast("Bấm Cài đặt để cài Shizuku, sau đó mở lại app này!")
-                }
-                updateShizukuUi(ShizukuManager.getStatus())
-            }.onFailure { err ->
-                appendLog("Lỗi tải Shizuku: ${err.message}")
-                toast("Không tải được Shizuku: ${err.message}")
-                updateShizukuUi(ShizukuManager.getStatus())
-            }
-        }
-    }
-
 }

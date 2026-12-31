@@ -1,3 +1,3 @@
--keep class com.dnt.hyperos4viethoa.shizuku.ShellUserService { *; }
--keep class com.dnt.hyperos4viethoa.IShellService { *; }
--keep class com.dnt.hyperos4viethoa.IShellService$** { *; }
+-keep class com.dnt.hyperos4viethoa.adb.** { *; }
+-keep class io.github.muntashirakon.adb.** { *; }
+-keep class org.conscrypt.** { *; }
