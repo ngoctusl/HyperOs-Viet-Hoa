@@ -26,6 +26,7 @@ import java.security.spec.PKCS8EncodedKeySpec
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AdbStatus {
     DISCONNECTED,
@@ -194,9 +195,9 @@ object LocalAdbManager {
                         }
 
                         val stream = c.openStream("shell:")
-                        @Volatile var timedOut = false
+                        val timedOut = AtomicBoolean(false)
                         val killer = watchdog.schedule({
-                            timedOut = true
+                            timedOut.set(true)
                             try { stream.close() } catch (_: Throwable) {}
                         }, 7, TimeUnit.SECONDS)
 
@@ -213,7 +214,7 @@ object LocalAdbManager {
                                 val line = try {
                                     reader.readLine()
                                 } catch (ioe: IOException) {
-                                    if (timedOut) throw IOException("ADB shell timeout (7s)")
+                                    if (timedOut.get()) throw IOException("ADB shell timeout (7s)")
                                     // Normal EOF when adbd closes the shell stream
                                     null
                                 }
@@ -232,7 +233,7 @@ object LocalAdbManager {
                             try { stream.close() } catch (_: Throwable) {}
                         }
 
-                        if (timedOut && !sawSentinel) {
+                        if (timedOut.get() && !sawSentinel) {
                             throw IOException("Hết thời gian chờ lệnh ADB (7s)")
                         }
                         return@withLock Result.success(sb.toString().trim())
