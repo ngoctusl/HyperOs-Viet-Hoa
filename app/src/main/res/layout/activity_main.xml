@@ -82,6 +82,17 @@
                             android:textColor="#E3F2FD"
                             android:textSize="12sp" />
 
+                        
+                        <TextView
+                            android:id="@+id/tvChecklistStatus"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:lineSpacingExtra="3dp"
+                            android:text="Đang kiểm tra trạng thái máy..."
+                            android:textColor="#FFFFFF"
+                            android:textSize="12sp" />
+
                         <ProgressBar
                             android:id="@+id/progressShizukuDownload"
                             style="?android:attr/progressBarStyleHorizontal"
@@ -242,6 +253,21 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
                             android:text="Mở Trợ năng để bật Lớp phủ Việt Hoá" />
+
+                        <Button
+                            android:id="@+id/btnOpenAppInfo"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:text="Mở Pin &amp; Tự khởi chạy (Chống tắt nền)" />
+
+                        <Button
+                            android:id="@+id/btnOpenNotifSettings"
+                            style="@style/Widget.Material3.Button.TextButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="Mở Cài đặt thông báo (Đổi kiểu Android)" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 

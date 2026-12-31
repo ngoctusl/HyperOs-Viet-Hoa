@@ -256,4 +256,26 @@ object LocalAdbManager {
 
     suspend fun restorePackage(context: Context, pkg: String): Result<String> =
         runShell(context, "cmd package install-existing --user 0 $pkg")
+
+    fun isDeveloperOptionsEnabled(context: Context): Boolean {
+        return try {
+            android.provider.Settings.Global.getInt(
+                context.contentResolver,
+                android.provider.Settings.Global.DEVELOPMENT_SETTINGS_ENABLED,
+                0
+            ) == 1
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isBatteryIgnored(context: Context): Boolean {
+        return try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+            pm.isIgnoringBatteryOptimizations(context.packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
 }

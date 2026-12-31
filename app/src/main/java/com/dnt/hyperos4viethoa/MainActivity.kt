@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -47,22 +48,33 @@ class MainActivity : AppCompatActivity() {
     private val bloatItems: MutableList<BloatwareItem> = BloatwareCatalog.getCatalog().toMutableList()
     private var pendingRelease: ReleaseInfo? = null
     private var downloadedApkFile: File? = null
+    private var autoRanOnce = false
 
     private val notifPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
+        refreshChecklist()
         if (granted) {
-            startPairingAndOpenDevOptions()
+            continueAfterNotifPermission()
         } else {
-            showManualPairingDialog()
+            showSimpleGuideDialog(
+                "Cần quyền Thông báo",
+                "Quyền này chỉ dùng để hiện ô nhập mã ghép nối 6 số ngay trên màn hình.\n\nBạn có thể bấm 'Nhập tay' nếu không muốn bật thông báo.",
+                "Nhập tay 6 số"
+            ) { showManualPairingDialog() }
         }
     }
 
     private val adbListener: (AdbStatus) -> Unit = { status ->
         runOnUiThread {
             updateAdbUi(status)
+            refreshChecklist()
             if (status == AdbStatus.READY) {
                 refreshDeviceAndPackages()
+                if (!autoRanOnce) {
+                    autoRanOnce = true
+                    runFullAutoSetupSilently()
+                }
             }
         }
     }
@@ -84,9 +96,15 @@ class MainActivity : AppCompatActivity() {
         LocalAdbManager.addStatusListener(adbListener)
         checkForUpdates(autoDownload = AppPrefs.isAutoDownloadUpdateEnabled(this), silentIfUpToDate = true)
 
-        // Silently try auto-connecting if device was paired before
+        // Auto-request notification permission on first launch (Android 13+)
+        if (!hasNotifPermission() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        // Silently try auto-connecting ADB if already paired before
         lifecycleScope.launch {
-            LocalAdbManager.autoConnect(this@MainActivity, 4000L)
+            LocalAdbManager.autoConnect(this@MainActivity, 4500L)
+            refreshChecklist()
         }
     }
 
@@ -94,6 +112,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateAccessibilityUi()
         updateAdbUi(LocalAdbManager.getStatus())
+        refreshChecklist()
         if (LocalAdbManager.isConnected()) {
             refreshDeviceAndPackages()
         }
@@ -102,6 +121,43 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         LocalAdbManager.removeStatusListener(adbListener)
         super.onDestroy()
+    }
+
+    private fun hasNotifPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    private fun isVietnameseLocaleActive(): Boolean {
+        val tag = Locale.getDefault().toLanguageTag().lowercase(Locale.ROOT)
+        return tag.startsWith("vi")
+    }
+
+    private fun refreshChecklist() {
+        val notifOk = hasNotifPermission()
+        val adbOk = LocalAdbManager.isConnected()
+        val viOk = isVietnameseLocaleActive()
+        val accOk = HyperOsTranslateAccessibilityService.isRunning()
+        val batOk = LocalAdbManager.isBatteryIgnored(this)
+
+        fun icon(done: Boolean) = if (done) "✅" else "⏳"
+        binding.tvChecklistStatus.text = buildString {
+            append("${icon(notifOk)} 1. Quyền Thông báo (nhập mã ghép nối 6 số)\n")
+            append("${icon(adbOk)} 2. Kết nối ADB nội bộ (chỉ ghép nối 1 lần duy nhất)\n")
+            append("${icon(viOk)} 3. Ép Tiếng Việt (vi-VN) cho toàn bộ ứng dụng\n")
+            append("${icon(accOk)} 4. Lớp phủ dịch Cài đặt HyperOS 4 (Offline)\n")
+            append("${icon(batOk)} 5. Chống HyperOS tự tắt nền")
+        }
+
+        binding.btnAutoPilot.text = when {
+            !notifOk -> "Tự động bước 1: Cấp quyền Thông báo"
+            !adbOk -> "Tự động bước 2: Ghép nối Gỡ lỗi không dây (1 lần)"
+            !viOk || !accOk || !batOk -> "Tự động hoàn tất mọi bước còn lại (1 chạm)"
+            else -> "Đã Việt Hoá xong! Bấm để chạy kiểm tra lại"
+        }
     }
 
     private fun setupBottomNav() {
@@ -120,7 +176,7 @@ class MainActivity : AppCompatActivity() {
             "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\nNgôn ngữ hiện tại: ${Locale.getDefault().toLanguageTag()}"
 
         binding.btnAutoPilot.setOnClickListener {
-            runOneTapAutoPilot()
+            runSmartNextStep()
         }
 
         binding.btnShizukuAction.setOnClickListener {
@@ -138,11 +194,12 @@ class MainActivity : AppCompatActivity() {
                 val res = LocalAdbManager.applyVietnameseLocale(this@MainActivity)
                 res.onSuccess { out ->
                     appendLog("Thành công: $out")
-                    toast("Đã ép Tiếng Việt (vi-VN)! Mở lại ứng dụng hoặc khởi động lại để áp dụng.")
+                    toast("Đã ép Tiếng Việt (vi-VN)! Mở lại ứng dụng hoặc khởi động lại máy.")
                     refreshDeviceAndPackages()
+                    refreshChecklist()
                 }.onFailure { err ->
                     appendLog("Lỗi: ${err.message}")
-                    toast(err.message ?: "Chưa ghép nối Gỡ lỗi không dây")
+                    beginWirelessPairingFlow()
                 }
             }
         }
@@ -154,8 +211,9 @@ class MainActivity : AppCompatActivity() {
                     appendLog("Khôi phục en-US: $out")
                     toast("Đã chuyển lại tiếng Anh (en-US).")
                     refreshDeviceAndPackages()
+                    refreshChecklist()
                 }.onFailure { err ->
-                    toast(err.message ?: "Lỗi kết nối ADB nội bộ")
+                    toast(err.message ?: "Chưa kết nối ADB nội bộ")
                 }
             }
         }
@@ -164,62 +222,123 @@ class MainActivity : AppCompatActivity() {
             try {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             } catch (_: Exception) {
-                toast("Vào Cài đặt > Cài đặt bổ sung > Trợ năng > Ứng dụng đã tải xuống để bật.")
+                toast("Vào Cài đặt > Cài đặt bổ sung > Trợ năng > Ứng dụng đã tải xuống.")
             }
         }
 
         binding.btnOpenDevOptions.setOnClickListener {
-            openDevOptions()
+            smartOpenDevOptionsOrAboutPhone()
+        }
+
+        binding.btnOpenAppInfo.setOnClickListener {
+            openAppSettingsForBattery()
+        }
+
+        binding.btnOpenNotifSettings.setOnClickListener {
+            openNotificationSettings()
         }
     }
 
-    private fun runOneTapAutoPilot() {
+    /**
+     * Automatically executes the next incomplete step, or shows a super clear
+     * short guide only for Android/HyperOS steps that strictly require user action.
+     */
+    private fun runSmartNextStep() {
+        if (!hasNotifPermission() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
         if (LocalAdbManager.isConnected()) {
-            lifecycleScope.launch {
-                appendLog("Đang chạy Việt Hoá Toàn Bộ HyperOS 4 (vi-VN + Trợ năng + Chống tắt nền)...")
-                val res = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
-                res.onSuccess { out ->
-                    appendLog("Hoàn tất tự động: $out")
-                    AppPrefs.setOverlayEnabled(this@MainActivity, true)
-                    HyperOsTranslateAccessibilityService.refreshNow()
-                    updateAccessibilityUi()
-                    refreshDeviceAndPackages()
-                    toast("Xong! Đã ép Tiếng Việt (vi-VN) và tự bật Lớp phủ dịch HyperOS 4.")
-                }.onFailure { err ->
-                    appendLog("Lỗi: ${err.message}")
-                    toast(err.message ?: "Thử ghép nối lại Gỡ lỗi không dây.")
+            runFullAutoSetupSilently(showDoneToast = true)
+            return
+        }
+        lifecycleScope.launch {
+            appendLog("Đang thử tự động kết nối lại ADB nội bộ...")
+            val auto = LocalAdbManager.autoConnect(this@MainActivity, 4500L)
+            if (auto.isSuccess) {
+                runFullAutoSetupSilently(showDoneToast = true)
+            } else {
+                continueAfterNotifPermission()
+            }
+        }
+    }
+
+    private fun runFullAutoSetupSilently(showDoneToast: Boolean = false) {
+        lifecycleScope.launch {
+            appendLog("Đang tự động cấu hình: ép vi-VN + bật Trợ năng + miễn tối ưu pin...")
+            val res = LocalAdbManager.runFullAutoLocalization(this@MainActivity)
+            res.onSuccess { out ->
+                appendLog("Tự động hoàn tất: $out")
+                AppPrefs.setOverlayEnabled(this@MainActivity, true)
+                HyperOsTranslateAccessibilityService.refreshNow()
+                updateAccessibilityUi()
+                refreshDeviceAndPackages()
+                refreshChecklist()
+                if (showDoneToast) {
+                    toast("Hoàn tất tự động! Đã ép Tiếng Việt (vi-VN), bật Lớp phủ dịch & chống tắt nền.")
+                }
+            }.onFailure { err ->
+                appendLog("Lỗi tự động: ${err.message}")
+                if (showDoneToast) toast(err.message ?: "Chưa thực hiện được tự động.")
+            }
+        }
+    }
+
+    private fun continueAfterNotifPermission() {
+        val devOn = LocalAdbManager.isDeveloperOptionsEnabled(this)
+        if (!devOn) {
+            showSimpleGuideDialog(
+                "Bước bắt buộc (1 lần duy nhất): Bật Tuỳ chọn nhà phát triển",
+                "Android không cho ứng dụng tự bật mục này.\n\n" +
+                    "• Bấm nút bên dưới để mở thẳng 'Giới thiệu điện thoại'.\n" +
+                    "• Chạm liên tiếp 7 lần vào dòng 'Phiên bản OS' (OS version) cho tới khi thấy thông báo đã là nhà phát triển.\n" +
+                    "• Quay lại app này và bấm nút Tự động thêm 1 lần nữa.",
+                "Mở Giới thiệu điện thoại"
+            ) {
+                try {
+                    startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+                } catch (_: Exception) {
+                    startActivity(Intent(Settings.ACTION_SETTINGS))
                 }
             }
             return
         }
 
-        // Try silent reconnect first in case device was paired earlier
-        lifecycleScope.launch {
-            appendLog("Đang tự động tìm cổng Gỡ lỗi không dây...")
-            val auto = LocalAdbManager.autoConnect(this@MainActivity, 5000L)
-            if (auto.isSuccess) {
-                runOneTapAutoPilot()
-            } else {
-                beginWirelessPairingFlow()
-            }
+        // Start mDNS pairing service automatically BEFORE jumping to Developer Options
+        AdbPairingService.start(this)
+        showSimpleGuideDialog(
+            "Bước bắt buộc duy nhất: Nhập mã ghép nối 6 số",
+            "App đã tự bật bộ lắng nghe ngầm rồi. Bạn chỉ cần làm đúng 3 chạm:\n\n" +
+                "1. Gạt BẬT dòng 'Gỡ lỗi không dây' (Wireless debugging).\n" +
+                "2. Chạm vào chữ 'Gỡ lỗi không dây' → chọn 'Ghép nối thiết bị bằng mã ghép nối'.\n" +
+                "3. Vuốt thông báo xuống → nhập mã 6 số vào thông báo của app này.\n\n" +
+                "Xong bước đó, app sẽ TỰ ĐỘNG ép Tiếng Việt, TỰ BẬT Trợ năng và chống tắt nền hết cho bạn!",
+            "Mở Gỡ lỗi không dây"
+        ) {
+            openDevOptions()
         }
     }
 
     private fun beginWirelessPairingFlow() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!hasNotifPermission() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             return
         }
-        startPairingAndOpenDevOptions()
+        continueAfterNotifPermission()
     }
 
-    private fun startPairingAndOpenDevOptions() {
-        AdbPairingService.start(this)
-        appendLog("Đã bật tìm ghép nối tự động. Hãy bật Gỡ lỗi không dây > Ghép nối bằng mã 6 số rồi nhập mã trên thông báo!")
-        toast("Nhập mã 6 số ngay trên thông báo để app tự Việt hoá!")
-        openDevOptions()
+    private fun smartOpenDevOptionsOrAboutPhone() {
+        if (LocalAdbManager.isDeveloperOptionsEnabled(this)) {
+            AdbPairingService.start(this)
+            openDevOptions()
+        } else {
+            toast("Chạm 7 lần vào 'Phiên bản OS' để mở Tuỳ chọn nhà phát triển.")
+            try {
+                startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_SETTINGS))
+            }
+        }
     }
 
     private fun openDevOptions() {
@@ -228,6 +347,41 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) {
             startActivity(Intent(Settings.ACTION_SETTINGS))
         }
+    }
+
+    private fun openAppSettingsForBattery() {
+        try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+            toast("Bật 'Tự khởi chạy' và chọn Pin → 'Không hạn chế'.")
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    private fun openNotificationSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_ALL_APPS_NOTIFICATION_SETTINGS))
+            toast("Trên HyperOS: vào Thông báo → Kiểu thông báo → chọn Android.")
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_SETTINGS))
+        }
+    }
+
+    private fun showSimpleGuideDialog(
+        title: String,
+        message: String,
+        positiveText: String,
+        onPositive: () -> Unit
+    ) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(positiveText) { _, _ -> onPositive() }
+            .setNegativeButton("Để sau", null)
+            .show()
     }
 
     private fun showManualPairingDialog() {
@@ -246,9 +400,9 @@ class MainActivity : AppCompatActivity() {
         layout.addView(etCode)
 
         AlertDialog.Builder(this)
-            .setTitle("Ghép nối thủ công (Dự phòng)")
+            .setTitle("Nhập mã ghép nối thủ công")
             .setView(layout)
-            .setPositiveButton("Ghép nối & Việt hoá") { _, _ ->
+            .setPositiveButton("Ghép nối & Tự Việt hoá") { _, _ ->
                 val port = etPort.text.toString().trim().toIntOrNull() ?: 0
                 val code = etCode.text.toString().trim()
                 if (port <= 0 || code.length != 6) {
@@ -260,14 +414,9 @@ class MainActivity : AppCompatActivity() {
                     if (pr.isSuccess) {
                         val cr = LocalAdbManager.autoConnect(this@MainActivity, 9000L)
                         if (cr.isSuccess) {
-                            LocalAdbManager.runFullAutoLocalization(this@MainActivity)
-                            AppPrefs.setOverlayEnabled(this@MainActivity, true)
-                            HyperOsTranslateAccessibilityService.refreshNow()
-                            updateAccessibilityUi()
-                            refreshDeviceAndPackages()
-                            toast("Xong! Đã Việt hoá HyperOS 4 tự động.")
+                            runFullAutoSetupSilently(showDoneToast = true)
                         } else {
-                            toast("Đã ghép nối! Hãy bật lại Gỡ lỗi không dây và bấm chạy lại.")
+                            toast("Đã ghép nối! Hãy bật Gỡ lỗi không dây rồi bấm lại nút Tự động.")
                         }
                     } else {
                         toast(pr.exceptionOrNull()?.message ?: "Ghép nối thất bại.")
@@ -367,7 +516,7 @@ class MainActivity : AppCompatActivity() {
                         toast("Đã khôi phục ${item.title}")
                         refreshDeviceAndPackages()
                     }.onFailure { err ->
-                        toast(err.message ?: "Lỗi kết nối ADB nội bộ")
+                        toast(err.message ?: "Chưa kết nối ADB nội bộ")
                     }
                 }
             }
@@ -430,7 +579,7 @@ class MainActivity : AppCompatActivity() {
             if (ready != null && ready.exists()) {
                 val started = InAppUpdater.installApk(this, ready)
                 if (!started) {
-                    toast("Hãy cấp quyền 'Cài đặt ứng dụng không xác định' cho app rồi bấm Cập nhật ngay lần nữa.")
+                    toast("Hãy cấp quyền 'Cài đặt ứng dụng không xác định' rồi bấm Cập nhật ngay lần nữa.")
                 }
             } else {
                 pendingRelease?.let { startDownloadUpdate(it) }
@@ -560,24 +709,20 @@ class MainActivity : AppCompatActivity() {
     private fun updateAdbUi(status: AdbStatus) {
         when (status) {
             AdbStatus.DISCONNECTED -> {
-                binding.tvShizukuStatus.text = "Chưa ghép nối • Không cần cài Shizuku! Bấm nút bên dưới, bật Gỡ lỗi không dây & nhập mã 6 số đúng 1 lần duy nhất."
+                binding.tvShizukuStatus.text = "Chưa ghép nối • Không cần Shizuku! Ghép nối Gỡ lỗi không dây đúng 1 lần duy nhất."
                 binding.btnShizukuAction.text = "Ghép nối 6 số"
-                binding.btnAutoPilot.text = "Kích Hoạt & Việt Hoá Tự Động (Không cần Shizuku)"
             }
             AdbStatus.PAIRING -> {
                 binding.tvShizukuStatus.text = "Đang ghép nối Gỡ lỗi không dây nội bộ..."
                 binding.btnShizukuAction.text = "Đang ghép nối..."
-                binding.btnAutoPilot.text = "Đang ghép nối..."
             }
             AdbStatus.CONNECTING -> {
-                binding.tvShizukuStatus.text = "Đang kết nối ADB nội bộ..."
+                binding.tvShizukuStatus.text = "Đang tự kết nối ADB nội bộ..."
                 binding.btnShizukuAction.text = "Đang kết nối..."
-                binding.btnAutoPilot.text = "Đang kết nối..."
             }
             AdbStatus.READY -> {
-                binding.tvShizukuStatus.text = "Đã kết nối ADB nội bộ (UID 2000) • Không cần Shizuku!"
+                binding.tvShizukuStatus.text = "Đã kết nối ADB nội bộ (UID 2000) • Tự động hoàn toàn!"
                 binding.btnShizukuAction.text = "Đã kết nối"
-                binding.btnAutoPilot.text = "Việt Hoá Toàn Bộ HyperOS 4 (1 Chạm)"
             }
         }
     }
