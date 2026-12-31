@@ -325,11 +325,10 @@ class MainActivity : AppCompatActivity() {
                         if (info.needsFreeThemeDownload) {
                             showNeedFreeThemeDialog(info.totalStrings)
                         } else if (info.injectedToThemeManager) {
-                            val tName = info.targetThemeTitle.ifEmpty { "Theme đã tải" }
                             binding.tvMtzBuildResult.text =
-                                "✅ Đã nạp thẳng ${info.totalStrings} chuỗi Việt hoá gốc vào '$tName'!\n" +
-                                    "• Bấm 'Mở Chủ đề (Themes)' → My account → Themes → chọn '$tName' → Apply."
-                            toast("Đã nạp thẳng vào '$tName'! Mở Chủ đề bấm Apply là xong!")
+                                "✅ Đã áp dụng trực tiếp Theme Việt Hoá (${info.totalStrings} chuỗi) qua ApplyThemeForScreenshot!\n" +
+                                    "• Không cần tải theme phụ, đã bật chống reset nền."
+                            toast("Đã áp dụng trực tiếp Theme Việt Hoá gốc! Mở Cài đặt kiểm tra ngay!")
                         } else {
                             binding.tvMtzBuildResult.text =
                                 "⚠️ Chưa nạp được (${info.diagnosticLog}).\n" +
@@ -467,13 +466,11 @@ class MainActivity : AppCompatActivity() {
                     if (info.needsFreeThemeDownload) {
                         showNeedFreeThemeDialog(info.totalStrings)
                     } else if (info.injectedToThemeManager) {
-                        val tName = info.targetThemeTitle.ifEmpty { "Theme đã tải" }
                         binding.tvThemeSummaryStatus.text =
-                            "✅ Đã biến '$tName' thành gói Việt hoá gốc (${info.totalStrings} chuỗi)!"
+                            "✅ Đã áp dụng trực tiếp Theme Việt Hoá gốc (${info.totalStrings} chuỗi)!"
                         binding.tvMtzBuildResult.text =
-                            "✅ Nạp trực tiếp thành công vào '$tName' (${info.totalStrings} chuỗi)!\nVào Chủ đề → My account → Themes → chọn '$tName' → Apply."
-                        toast("Xong! Chọn '$tName' trong Chủ đề rồi bấm Apply là thành Tiếng Việt gốc!")
-                        openXiaomiThemeStore()
+                            "✅ Áp dụng trực tiếp thành công (${info.totalStrings} chuỗi) qua ApplyThemeForScreenshot!\nĐã bật chống reset chủ đề nền."
+                        toast("Hoàn tất! Đã áp dụng trực tiếp Tiếng Việt gốc — mở Cài đặt kiểm tra ngay!")
                     } else {
                         binding.tvThemeSummaryStatus.text =
                             "Đã tạo ${info.mtzPath} (${info.totalStrings} chuỗi). Chi tiết: ${info.diagnosticLog}"
