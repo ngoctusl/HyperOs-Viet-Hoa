@@ -1,8 +1,12 @@
 package com.dnt.hyperos4viethoa.theme
 
+import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import com.dnt.hyperos4viethoa.adb.LocalAdbManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -17,12 +21,16 @@ data class ThemeInjectResult(
 )
 
 /**
- * Applies our freshly generated HyperOS 4 Vietnamese .mtz directly via Xiaomi Theme Manager
- * over built-in Wireless ADB (UID 2000), writing clean output to a log file (no PTY echo truncation).
+ * Applies our freshly generated HyperOS 4 Vietnamese .mtz directly via Xiaomi Theme Manager's
+ * exported ApplyThemeForScreenshot activity (same mechanism as MTZ Tester), launched from the
+ * FOREGROUND Activity so HyperOS does NOT block it with "unknown error code -50", then locks
+ * anti-reset via built-in Wireless ADB (UID 2000).
  */
 object DirectThemeInjector {
 
     private const val OLD_CUSTOM_ID = "dnt_viethoa_hyperos4"
+    private const val TM_PKG = "com.android.thememanager"
+    private const val TM_APPLY_ACT = "com.android.thememanager.ApplyThemeForScreenshot"
     private const val TM_THEME_DIR = "/storage/emulated/0/Android/data/com.android.thememanager/files/MIUI/theme"
     private const val TM_DATA = "$TM_THEME_DIR/.data"
     private const val TM_MTZ_DEST = "$TM_THEME_DIR/HyperOS4-VietHoa-DNT.mtz"
@@ -32,6 +40,7 @@ object DirectThemeInjector {
         mode: ThemeModeOption = ThemeModeOption.BOTH
     ): Result<ThemeInjectResult> = withContext(Dispatchers.IO) {
         try {
+            // 1. Build fresh native .mtz from this device's exact resources.arsc
             val buildRes = HyperOsThemeBuilder.buildNativeMtz(context, mode)
             if (buildRes.isFailure) {
                 return@withContext Result.failure(buildRes.exceptionOrNull() ?: IllegalStateException("Lỗi tạo gói Theme"))
@@ -44,56 +53,94 @@ object DirectThemeInjector {
             }
             val stagedMtz = File(stageDir, "HyperOS4-VietHoa-DNT.mtz")
             built.cacheFile.copyTo(stagedMtz, overwrite = true)
-            val outLog = File(stageDir, "apply_out.txt")
+            val copyLog = File(stageDir, "stage_copy.txt")
 
-            val applyScript = File(stageDir, "apply_mtz_direct.sh")
-            applyScript.writeText(
+            // 2. Copy .mtz via ADB into com.android.thememanager/files/MIUI/theme/ so Theme Manager can read it natively
+            val copyScript = File(stageDir, "stage_mtz.sh")
+            copyScript.writeText(
                 "#!/system/bin/sh\n" +
-                    "exec > '${outLog.absolutePath}' 2>&1\n" +
+                    "exec > '${copyLog.absolutePath}' 2>&1\n" +
                     "rm -f '$TM_DATA/meta/theme/$OLD_CUSTOM_ID.mrm' '$TM_DATA/content/theme/$OLD_CUSTOM_ID.mrc' '$TM_DATA/rights/theme/$OLD_CUSTOM_ID.mra' 2>/dev/null || true\n" +
                     "mkdir -p '$TM_THEME_DIR'\n" +
                     "cp -f '${stagedMtz.absolutePath}' '$TM_MTZ_DEST'\n" +
                     "chmod 644 '$TM_MTZ_DEST' 2>/dev/null || true\n" +
-                    "TM_VER=\$(dumpsys package com.android.thememanager 2>/dev/null | grep -m1 'versionName=' | tr -d ' ')\n" +
-                    "echo \"TM_VER=\$TM_VER\"\n" +
-                    "ACT=\$(dumpsys package com.android.thememanager 2>/dev/null | grep -oE 'com\\.android\\.thememanager/[^ ]*ApplyTheme[^ ]*' | head -n 1)\n" +
-                    "if [ -z \"\$ACT\" ]; then\n" +
-                    "  ACT='com.android.thememanager/com.android.thememanager.ApplyThemeForScreenshot'\n" +
-                    "fi\n" +
-                    "echo \"TRY_A=\$ACT\"\n" +
-                    "OUT=\$(am start -f 268435456 -n \"\$ACT\" --es api_called_from Themes --es theme_file_path '$TM_MTZ_DEST' 2>&1)\n" +
-                    "RC=\$?\n" +
-                    "echo \"A_RC=\$RC A_OUT=\$OUT\"\n" +
-                    "if [ \"\$RC\" -eq 0 ] && ! echo \"\$OUT\" | grep -qiE 'Error type|Exception|does not exist|Permission Denial|Error:'; then\n" +
-                    "  sleep 2\n" +
-                    "  cmd jobscheduler cancel com.android.thememanager 2>/dev/null || true\n" +
-                    "  cmd appops set com.android.thememanager RUN_IN_BACKGROUND ignore 2>/dev/null || true\n" +
-                    "  cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true\n" +
-                    "  echo DIRECT_APPLY_OK\n" +
-                    "  exit 0\n" +
-                    "fi\n" +
-                    "echo '---MATCHING_ACTS---'\n" +
-                    "dumpsys package com.android.thememanager 2>/dev/null | grep -oE 'com\\.android\\.thememanager/[^ ]+' | grep -iE 'apply|import|mtz|local|preview|detail' | sort -u | head -n 12\n" +
-                    "echo DIRECT_APPLY_FAIL\n",
+                    "ls -la '$TM_MTZ_DEST'\n" +
+                    "echo STAGE_OK\n",
                 StandardCharsets.UTF_8
             )
-
-            val shellRes = LocalAdbManager.runShell(context, "sh '${applyScript.absolutePath}'")
-            val cleanOut = if (outLog.exists() && outLog.length() > 0) {
-                outLog.readText(StandardCharsets.UTF_8).trim()
+            LocalAdbManager.runShell(context, "sh '${copyScript.absolutePath}'")
+            val stageOut = if (copyLog.exists()) copyLog.readText(StandardCharsets.UTF_8).trim() else ""
+            val mtzToApply = if (stageOut.contains("STAGE_OK")) {
+                TM_MTZ_DEST
             } else {
-                (shellRes.getOrNull() ?: shellRes.exceptionOrNull()?.message ?: "NO_OUTPUT").takeLast(400)
+                "/storage/emulated/0/Download/HyperOS4-VietHoa/HyperOS4-VietHoa-DNT.mtz"
             }
-            val ok = cleanOut.contains("DIRECT_APPLY_OK")
+
+            // 3. Launch ApplyThemeForScreenshot DIRECTLY from our foreground Activity (bypasses ADB error code -50!)
+            var launchedForeground = false
+            var fgError = ""
+            withContext(Dispatchers.Main) {
+                try {
+                    val intent = Intent().apply {
+                        component = ComponentName(TM_PKG, TM_APPLY_ACT)
+                        putExtra("api_called_from", "Themes")
+                        putExtra("theme_file_path", mtzToApply)
+                        if (context !is Activity) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    }
+                    context.startActivity(intent)
+                    launchedForeground = true
+                } catch (e: Throwable) {
+                    fgError = "${e.javaClass.simpleName}: ${e.message}"
+                }
+            }
+
+            if (launchedForeground) {
+                // Wait for Theme Manager to finish applying, then lock anti-reset via ADB
+                delay(3000L)
+                val antiResetScript = File(stageDir, "anti_reset.sh")
+                antiResetScript.writeText(
+                    "#!/system/bin/sh\n" +
+                        "cmd jobscheduler cancel $TM_PKG 2>/dev/null || true\n" +
+                        "cmd appops set $TM_PKG RUN_IN_BACKGROUND ignore 2>/dev/null || true\n" +
+                        "cmd appops set $TM_PKG RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true\n",
+                    StandardCharsets.UTF_8
+                )
+                LocalAdbManager.runShell(context, "sh '${antiResetScript.absolutePath}'")
+
+                return@withContext Result.success(
+                    ThemeInjectResult(
+                        injectedToThemeManager = true,
+                        needsFreeThemeDownload = false,
+                        targetThemeTitle = "HyperOS 4 Việt Hoá (ApplyThemeForScreenshot)",
+                        totalStrings = built.totalStringsMatched,
+                        mtzPath = built.publicDisplayPath,
+                        diagnosticLog = "Foreground startActivity OK -> $mtzToApply"
+                    )
+                )
+            }
+
+            // 4. Fallback diagnostics if startActivity threw SecurityException or ActivityNotFoundException
+            val diagLog = File(stageDir, "diag_act.txt")
+            val diagScript = File(stageDir, "diag_act.sh")
+            diagScript.writeText(
+                "#!/system/bin/sh\n" +
+                    "exec > '${diagLog.absolutePath}' 2>&1\n" +
+                    "dumpsys package $TM_PKG | grep -A 6 'ApplyThemeForScreenshot' | head -n 12\n",
+                StandardCharsets.UTF_8
+            )
+            LocalAdbManager.runShell(context, "sh '${diagScript.absolutePath}'")
+            val diagOut = if (diagLog.exists()) diagLog.readText(StandardCharsets.UTF_8).trim() else ""
 
             Result.success(
                 ThemeInjectResult(
-                    injectedToThemeManager = ok,
+                    injectedToThemeManager = false,
                     needsFreeThemeDownload = false,
-                    targetThemeTitle = "HyperOS 4 Việt Hoá (Áp dụng trực tiếp)",
+                    targetThemeTitle = "",
                     totalStrings = built.totalStringsMatched,
                     mtzPath = built.publicDisplayPath,
-                    diagnosticLog = cleanOut.take(700)
+                    diagnosticLog = "FG_ERR=$fgError | $diagOut".take(650)
                 )
             )
         } catch (t: Throwable) {

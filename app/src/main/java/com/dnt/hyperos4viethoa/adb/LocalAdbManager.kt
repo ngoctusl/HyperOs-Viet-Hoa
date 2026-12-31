@@ -258,8 +258,8 @@ object LocalAdbManager {
         val grantCmd = listOf(
             "pm grant ${BuildConfig.APPLICATION_ID} android.permission.CHANGE_CONFIGURATION 2>/dev/null || true",
             "pm grant ${BuildConfig.APPLICATION_ID} android.permission.WRITE_SECURE_SETTINGS 2>/dev/null || true",
-            "settings put system system_locales vi-VN",
-            "settings put system locale_preferences vi-VN",
+            "settings put system system_locales vi-VN 2>/dev/null || true",
+            "settings put system locale_preferences vi-VN 2>/dev/null || true",
             "for p in com.android.vending com.google.android.gms com.android.chrome com.google.android.youtube com.google.android.apps.maps; do cmd locale set-app-locales \$p --user 0 --locales vi-VN 2>/dev/null || true; done",
             "for p in \$(pm list packages -3 --user 0 | cut -d: -f2); do cmd locale set-app-locales \$p --user 0 --locales vi-VN 2>/dev/null || true; done",
             "echo LOCALE_SHELL_OK"
