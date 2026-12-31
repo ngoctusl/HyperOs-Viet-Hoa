@@ -326,9 +326,10 @@ class MainActivity : AppCompatActivity() {
                             showNeedFreeThemeDialog(info.totalStrings)
                         } else if (info.injectedToThemeManager) {
                             binding.tvMtzBuildResult.text =
-                                "✅ Đã áp dụng trực tiếp Theme Việt Hoá (${info.totalStrings} chuỗi) qua ApplyThemeForScreenshot!\n" +
-                                    "• Không cần tải theme phụ, đã bật chống reset nền."
-                            toast("Đã áp dụng trực tiếp Theme Việt Hoá gốc! Mở Cài đặt kiểm tra ngay!")
+                                "✅ Đã bơm ${info.totalStrings} chuỗi Tiếng Việt vào ${info.targetThemeTitle}!\n" +
+                                    "• Vào Sao lưu & Khôi phục → Khôi phục (Restore) bản mới nhất → mở Chủ đề bấm Apply."
+                            toast("Đã bơm Tiếng Việt vào file Backup! Mở Sao lưu & Khôi phục bấm Restore ngay!")
+                            openMiuiBackupRestore()
                         } else {
                             binding.tvMtzBuildResult.text =
                                 "⚠️ Chưa nạp được (${info.diagnosticLog}).\n" +
@@ -380,19 +381,36 @@ class MainActivity : AppCompatActivity() {
 
     private fun showNeedFreeThemeDialog(totalStrings: Int) {
         AlertDialog.Builder(this)
-            .setTitle("Cần tải 1 theme miễn phí làm nền (1 lần)")
+            .setTitle("Tạo 1 bản sao lưu Chủ đề (chỉ 1 lần)")
             .setMessage(
-                "App đã quét xong $totalStrings chuỗi Tiếng Việt gốc từ máy bạn.\n\n" +
-                    "Vì HyperOS 4 chỉ hiện các theme đã tải từ Kho Chủ đề, bạn chỉ cần:\n" +
-                    "1. Bấm nút bên dưới để mở Chủ đề (Themes).\n" +
-                    "2. Chọn 1 theme MIỄN PHÍ bất kỳ → bấm Download (chưa cần Apply).\n" +
-                    "3. Quay lại app này bấm lại nút 'Việt Hoá Gốc 1 Chạm' — app sẽ tự nạp thẳng $totalStrings chuỗi Tiếng Việt vào đúng theme đó cho bạn bấm Apply!"
+                "App đã trích xuất xong $totalStrings chuỗi Tiếng Việt gốc từ ROM máy bạn!\n\n" +
+                    "Do app Chủ đề HyperOS 4 nguyên bản đã ẩn nút Import .mtz, bạn chỉ cần làm đúng 1 lần:\n" +
+                    "1. Bấm nút bên dưới để mở Sao lưu & khôi phục (Backup & Restore)\n" +
+                    "2. Chọn Thiết bị di động → Bỏ chọn tất cả → chỉ tích duy nhất mục Chủ đề (Themes) → bấm Sao lưu (mất 3 giây)\n" +
+                    "3. Quay lại app này bấm lại 'Việt Hoá Gốc 1 Chạm' để tự bơm Tiếng Việt vào file sao lưu!"
             )
-            .setPositiveButton("Mở Chủ đề tải 1 theme miễn phí") { _, _ ->
-                openXiaomiThemeStore()
+            .setPositiveButton("Mở Sao lưu & Khôi phục") { _, _ ->
+                openMiuiBackupRestore()
             }
-            .setNegativeButton("Đóng", null)
+            .setNegativeButton("Để sau", null)
             .show()
+    }
+
+    private fun openMiuiBackupRestore() {
+        val candidates = listOf(
+            Intent().setClassName("com.miui.backup", "com.miui.backup.BackupActivity"),
+            packageManager.getLaunchIntentForPackage("com.miui.backup"),
+            Intent(android.provider.Settings.ACTION_SETTINGS)
+        )
+        for (it in candidates) {
+            if (it == null) continue
+            try {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(it)
+                return
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun openXiaomiThemeStore() {
@@ -467,10 +485,11 @@ class MainActivity : AppCompatActivity() {
                         showNeedFreeThemeDialog(info.totalStrings)
                     } else if (info.injectedToThemeManager) {
                         binding.tvThemeSummaryStatus.text =
-                            "✅ Đã áp dụng trực tiếp Theme Việt Hoá gốc (${info.totalStrings} chuỗi)!"
+                            "✅ Đã bơm ${info.totalStrings} chuỗi Tiếng Việt vào ${info.targetThemeTitle}!"
                         binding.tvMtzBuildResult.text =
-                            "✅ Áp dụng trực tiếp thành công (${info.totalStrings} chuỗi) qua ApplyThemeForScreenshot!\nĐã bật chống reset chủ đề nền."
-                        toast("Hoàn tất! Đã áp dụng trực tiếp Tiếng Việt gốc — mở Cài đặt kiểm tra ngay!")
+                            "✅ Đã bơm Tiếng Việt vào file Sao lưu Chủ đề (${info.totalStrings} chuỗi)!\nBấm Khôi phục (Restore) bản mới nhất rồi mở Chủ đề bấm Apply."
+                        toast("Đã bơm xong! Chọn Khôi phục (Restore) bản sao lưu mới nhất là xong!")
+                        openMiuiBackupRestore()
                     } else {
                         binding.tvThemeSummaryStatus.text =
                             "Đã tạo ${info.mtzPath} (${info.totalStrings} chuỗi). Chi tiết: ${info.diagnosticLog}"
