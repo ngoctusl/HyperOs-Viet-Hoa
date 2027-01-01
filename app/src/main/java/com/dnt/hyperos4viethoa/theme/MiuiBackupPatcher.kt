@@ -67,7 +67,7 @@ object MiuiBackupPatcher {
         probeScript.writeText(
             "#!/system/bin/sh\n" +
                 "exec > '${probeLog.absolutePath}' 2>&1\n" +
-                "FOUND=\$(find '$ALL_BACKUP_DIR' -maxdepth 2 -type f -name '*(com.android.thememanager).bak' 2>/dev/null | sort -r | head -n 1)\n" +
+                "FOUND=\$(find '$ALL_BACKUP_DIR' -maxdepth 2 -type f -path '*/20*/*(com.android.thememanager).bak' 2>/dev/null | grep -viE 'ChuThaiSonLa|Font' | sort -r | head -n 1)\n" +
                 "if [ -z \"\$FOUND\" ]; then\n" +
                 "  echo NO_THEME_BAK\n" +
                 "  exit 0\n" +
@@ -147,9 +147,9 @@ object MiuiBackupPatcher {
                 "exec > '${pushLog.absolutePath}' 2>&1\n" +
                 "cp -f '${patchedBakFile.absolutePath}' '$deviceBakPath'\n" +
                 "chmod 644 '$deviceBakPath' 2>/dev/null || true\n" +
-                "cmd jobscheduler cancel com.android.thememanager 2>/dev/null || true\n" +
-                "cmd appops set com.android.thememanager RUN_IN_BACKGROUND ignore 2>/dev/null || true\n" +
-                "cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore 2>/dev/null || true\n" +
+                "cmd jobscheduler cancel com.android.thememanager >/dev/null 2>&1 || true\n" +
+                "cmd appops set com.android.thememanager RUN_IN_BACKGROUND ignore >/dev/null 2>&1 || true\n" +
+                "cmd appops set com.android.thememanager RUN_ANY_IN_BACKGROUND ignore >/dev/null 2>&1 || true\n" +
                 "echo BAK_PATCH_OK_SIZE=$newSize\n",
             StandardCharsets.UTF_8
         )
